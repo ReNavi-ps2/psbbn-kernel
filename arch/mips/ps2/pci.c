@@ -65,6 +65,37 @@ pci_free_consistent(struct pci_dev *dev, size_t size, void *vaddr,
 	FreeLocalMem(vaddr);
 }
 
+/*
+ * On Deckard IOP consoles (SCPH-75000 and later) EE writes to IOP memory
+ * made while the USB controller transfers data out sometimes land wrong: a
+ * 16-byte line holds its own EE physical address (or 0xffffffff) followed
+ * by its first 12 bytes.  Data written to USB storage was corrupted that
+ * way.  There the copy is read back and redone until it matches.
+ */
+extern int ps2_is_deckard(void);
+
+static void iop_copy(void *dst, const void *src, size_t size)
+{
+	static int verify = -1;
+	static unsigned long bad;
+	int try;
+
+	if (verify < 0)
+		verify = ps2_is_deckard();
+	memcpy(dst, src, size);
+	if (!verify)
+		return;
+	for (try = 0; try < 8 && memcmp(dst, src, size); try++) {
+		if (++bad <= 3 || (bad & 4095) == 0)
+			printk(KERN_INFO "ps2 pci: IOP copy redone (%lu times)\n",
+			       bad);
+		memcpy(dst, src, size);
+	}
+	if (try == 8)
+		printk(KERN_ERR "ps2 pci: IOP copy still wrong after %d tries\n",
+		       try);
+}
+
 dma_addr_t
 pci_map_single(struct pci_dev *dev, void *ptr, size_t size, int dir)
 {
@@ -84,7 +115,7 @@ pci_map_single(struct pci_dev *dev, void *ptr, size_t size, int dir)
 		mi->size = size;
 		mi->buf = (void *)((unsigned long)mi + ALIGNMENT);
 		if (dir == PCI_DMA_TODEVICE)
-			memcpy(mi->buf, mi->vaddr, size);
+			iop_copy(mi->buf, mi->vaddr, size);
 		dma_addr = virt_to_bus(mi->buf);
 	}
 
