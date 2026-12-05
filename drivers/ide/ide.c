@@ -2255,6 +2255,7 @@ void ide_unregister (unsigned int index)
 			kfree (gd->flags);
 		kfree(gd);
 		hwif->gd = NULL;
+		blk_dev[hwif->major].gd = NULL;
 	}
 	old_hwif		= *hwif;
 	init_hwif_data (index);	/* restore hwif data to pristine status */

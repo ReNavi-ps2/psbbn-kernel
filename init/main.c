@@ -295,9 +295,15 @@ kdev_t __init name_to_kdev_t(char *line)
 {
 	int base = 0;
 
-	if (strncmp(line,"/dev/",5) == 0) {
+	/*
+	 * Also without "/dev/": Sony's loader drops a root string that
+	 * starts with "/dev/hd" and is longer than 10 characters, so
+	 * "hda1 mmcecon" is passed instead (as hex, "hda1" would be 0).
+	 */
+	if (strncmp(line,"/dev/",5) == 0 || strncmp(line,"hd",2) == 0) {
 		struct dev_name_struct *dev = root_dev_names;
-		line += 5;
+		if (line[0] == '/')
+			line += 5;
 		do {
 			int len = strlen(dev->name);
 			if (strncmp(line,dev->name,len) == 0) {
@@ -834,7 +840,23 @@ static void prepare_namespace(void)
 #endif
 
 	/* Mount the root filesystem.. */
+#ifdef CONFIG_BLK_DEV_PS2_IDE
+	{
+		extern int ps2ide_root_probe(void);	/* GameStar: ps2ide.c */
+		extern void ps2ide_boot_step(const char *what);
+
+		ps2ide_root_probe();
+		ps2ide_boot_step("mounting the root");
+	}
+#endif
 	mount_root();
+#ifdef CONFIG_BLK_DEV_PS2_IDE
+	{
+		extern void ps2ide_boot_step(const char *what);
+
+		ps2ide_boot_step("root mounted");
+	}
+#endif
 
 	mount_devfs_fs ();
 
@@ -880,6 +902,13 @@ static int init(void * unused)
 
 	if (open("/dev/console", O_RDWR, 0) < 0)
 		printk("Warning: unable to open an initial console.\n");
+#ifdef CONFIG_BLK_DEV_PS2_IDE
+	{
+		extern void ps2ide_boot_step(const char *what);
+
+		ps2ide_boot_step("starting /sbin/init");
+	}
+#endif
 
 	(void) dup(0);
 	(void) dup(0);

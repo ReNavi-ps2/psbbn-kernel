@@ -237,6 +237,13 @@ void add_gd_partition(struct gendisk *hd, int minor, int start, int size)
 #endif
 }
 
+#ifdef CONFIG_PS2_MMCEFS
+extern void mmcecon_sync(void);	/* fs/mmcefs/mmcecon.c */
+#define CON_SYNC()	mmcecon_sync()
+#else
+#define CON_SYNC()	do { } while (0)
+#endif
+
 static void check_partition(struct gendisk *hd, kdev_t dev, int first_part_minor)
 {
 	devfs_handle_t de = NULL;
@@ -267,6 +274,7 @@ static void check_partition(struct gendisk *hd, kdev_t dev, int first_part_minor
 		printk(KERN_INFO " /dev/%s:", buf + i);
 	else
 		printk(KERN_INFO " %s:", disk_name(hd, MINOR(dev), buf));
+	CON_SYNC();
 	bdev = bdget(kdev_t_to_nr(dev));
 	bdev->bd_inode->i_size = (loff_t)hd->part[MINOR(dev)].nr_sects << 9;
 	bdev->bd_inode->i_blkbits = blksize_bits(block_size(dev));

@@ -54,6 +54,12 @@ NORET_TYPE void panic(const char * fmt, ...)
 	vsprintf(buf, fmt, args);
 	va_end(args);
 	printk(KERN_EMERG "Kernel panic: %s\n",buf);
+#ifdef CONFIG_PS2_MMCEFS
+	{	/* the console thread no longer runs: push the message out */
+		extern void mmcecon_sync(void);
+		mmcecon_sync();
+	}
+#endif
 	if (in_interrupt())
 		printk(KERN_EMERG "In interrupt handler - not syncing\n");
 	else if (!current->pid)

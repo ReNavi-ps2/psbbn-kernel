@@ -53,6 +53,13 @@
 #include <asm/io.h>
 #include <asm/semaphore.h>
 
+#ifdef CONFIG_PS2_MMCEFS
+extern void mmcecon_sync(void);	/* fs/mmcefs/mmcecon.c */
+#define CON_SYNC()	mmcecon_sync()
+#else
+#define CON_SYNC()	do { } while (0)
+#endif
+
 static inline void do_identify (ide_drive_t *drive, byte cmd)
 {
 	int bswap = 1;
@@ -809,6 +816,13 @@ static void init_gendisk (ide_hwif_t *hwif)
 
 	hwif->gd = gd;
 	add_gendisk(gd);
+	/*
+	 * device_init() fills blk_dev[].gd only for the disks known then;
+	 * a hwif registered later (GameStar probe before the root, 
+	 * /proc/ps2ide) needs it too, or generic_make_request() maps its
+	 * APA partitions as one block and skips the sub-partition headers.
+	 */
+	blk_dev[hwif->major].gd = gd;
 
 	for (unit = 0; unit < units; ++unit) {
 		if (hwif->drives[unit].present) {
@@ -850,6 +864,8 @@ static int hwif_init (ide_hwif_t *hwif)
 		return (hwif->present = 0);
 	}
 	
+	printk(KERN_INFO "%s: init_irq %d\n", hwif->name, hwif->irq);
+	CON_SYNC();
 	if (init_irq(hwif)) {
 		int i = hwif->irq;
 		/*
@@ -871,7 +887,10 @@ static int hwif_init (ide_hwif_t *hwif)
 			hwif->name, hwif->irq);
 	}
 	
+	printk(KERN_INFO "%s: irq ok, init_gendisk\n", hwif->name);
+	CON_SYNC();
 	init_gendisk(hwif);
+	CON_SYNC();
 	blk_dev[hwif->major].data = hwif;
 	blk_dev[hwif->major].queue = ide_get_queue;
 	read_ahead[hwif->major] = 8;	/* (4kB) */

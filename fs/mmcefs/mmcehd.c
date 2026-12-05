@@ -16,9 +16,10 @@
  *
  *  blk_dev_init() calls mmcehd_init() right before ide_init(): the request
  *  cache exists by then, and if the image is usable major 3 is taken first
- *  and the IDE driver leaves the internal disk alone ("UNABLE TO GET MAJOR
- *  NUMBER 3").  If the image is missing or broken, nothing is registered
- *  and the kernel boots from the HDD.
+ *  and ps2ide.c puts the internal disk on ide1 instead (/dev/hdc, major
+ *  22), so it can still be read, copied to or tested with the image as
+ *  root.  If the image is missing or broken, nothing is registered and the
+ *  kernel boots from the HDD.
  *
  *  This file is subject to the terms and conditions of the GNU General
  *  Public License Version 2. See the file "COPYING" in the main
@@ -64,6 +65,7 @@
 #define APA_MAX_PARTS	256
 
 static int mmcehd_wanted;
+int mmcehd_registered;			/* ps2ide.c: HDD goes to ide1 */
 static char mmcehd_param[128];
 static char mmcehd_path[128];
 
@@ -763,8 +765,9 @@ int __init mmcehd_init(void)
 		      &mmcehd_fops, mmcehd_capacity);
 	register_reboot_notifier(&mmcehd_notifier);
 	create_proc_read_entry("mmcehd", 0, NULL, mmcehd_proc, NULL);
-	printk(KERN_INFO "mmcehd: %s is /dev/hda; the internal HDD is not "
-	       "used\n", mmcehd_path);
+	mmcehd_registered = 1;
+	printk(KERN_INFO "mmcehd: %s is /dev/hda; the internal HDD, if any, "
+	       "is /dev/hdc\n", mmcehd_path);
 	return 0;
 
 fail_close:

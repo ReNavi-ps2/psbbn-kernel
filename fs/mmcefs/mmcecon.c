@@ -36,6 +36,8 @@
 #include <linux/wait.h>
 #include <asm/uaccess.h>
 #include <asm/semaphore.h>
+#include <asm/hardirq.h>
+#include <asm/system.h>
 
 #include "mmcefs.h"
 
@@ -65,6 +67,7 @@ static spinlock_t con_lock = SPIN_LOCK_UNLOCKED;
 static unsigned long con_dropped;
 static DECLARE_WAIT_QUEUE_HEAD(con_wait);
 
+static DECLARE_MUTEX(tx_sem);		/* peek..take: thread against mmcecon_sync */
 static DECLARE_MUTEX(tty_sem);		/* mmcecon_tty against close */
 static struct tty_struct *mmcecon_tty;
 static int mmcecon_tty_opens;
@@ -334,6 +337,7 @@ static int mmcecon_thread(void *unused)
 	current->flags |= PF_NOIO;
 
 	for (;;) {
+		down(&tx_sem);
 		n = con_peek(tx, CON_CHUNK);
 		want = mmcecon_tty ? CON_RX : 0;
 		got = 0;
@@ -344,6 +348,7 @@ static int mmcecon_thread(void *unused)
 			fx_unlock();
 			if (rv == -EOPNOTSUPP || rv == -ENODEV) {
 				/* card swapped for one without the command */
+				up(&tx_sem);
 				printk(KERN_WARNING "mmcecon: %s stopped "
 				       "answering DBG_IO (%d)\n", mmcecon_dev, rv);
 				break;
@@ -354,12 +359,14 @@ static int mmcecon_thread(void *unused)
 					con_take(n);
 					errors = 0;
 				}
+				up(&tx_sem);
 				set_current_state(TASK_UNINTERRUPTIBLE);
 				schedule_timeout(HZ);
 				continue;
 			}
 			errors = 0;
 			con_take(n);
+			up(&tx_sem);
 			if (n)
 				mmcecon_output_done();
 			got = rv & 0xffff;
@@ -368,7 +375,8 @@ static int mmcecon_thread(void *unused)
 			host_open = (rv >> 16) & MMCE_DBG_FLAG_HOST_OPEN;
 			if (got)
 				mmcecon_input(rx, got);
-		}
+		} else
+			up(&tx_sem);
 		if (con_dropped != reported) {
 			reported = con_dropped;
 			/* goes through the ring once there is room again */
@@ -392,6 +400,37 @@ static int mmcecon_thread(void *unused)
 
 	unregister_console(&mmcecon_console);
 	return 0;
+}
+
+/*
+ * Push the ring out now, from process context.  For boot code that may
+ * hang the machine before kmmcecon gets to run (IDE probing on third-party
+ * adapters): call it right after the printk worth seeing.  No-op without
+ * the console, in interrupts or with interrupts off (the RPC needs them).
+ */
+void mmcecon_sync(void)
+{
+	static char tx[CON_CHUNK];
+	unsigned long flags;
+	int n, rv, tries = 0;
+
+	if (!mmcecon_dev[0] || in_interrupt())
+		return;
+	__save_flags(flags);
+	if (!(flags & 1))		/* ST0_IE */
+		return;
+	down(&tx_sem);
+	while ((n = con_peek(tx, CON_CHUNK)) > 0 && tries < 8) {
+		fx_lock();
+		rv = fx_devctl(mmcecon_dev, MMCE_DEVCTL_DBG_IO, tx, n, NULL, 0);
+		fx_unlock();
+		if (rv < 0) {
+			tries++;
+			continue;
+		}
+		con_take(n);
+	}
+	up(&tx_sem);
 }
 
 /* --- start ----------------------------------------------------------- */

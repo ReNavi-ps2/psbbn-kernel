@@ -159,5 +159,6 @@ extern struct dentry_operations mmcefs_dentry_ops;
 /* mmcecon.c: console on the MMCE's USB port, started by mmcehd_init() */
 extern int mmcecon_wanted(int root_on_mmce);
 extern int mmcecon_init(int root_on_mmce, int (*load_mmceman)(void));
+extern void mmcecon_sync(void);
 
 #endif /* _MMCEFS_H */

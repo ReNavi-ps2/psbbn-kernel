@@ -570,7 +570,7 @@ static void ps2dma_wakeup(void *p)
 	complete((struct completion *)p);
 }
 
-void __init ps2_ide_setup_dma (ide_hwif_t *hwif)
+void ps2_ide_setup_dma (ide_hwif_t *hwif)	/* also late: ps2ide.c */
 {
 	struct ps2_dmatable *t;
 	struct ps2ide_dma_priv *priv;
