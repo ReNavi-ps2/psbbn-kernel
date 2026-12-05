@@ -90,6 +90,8 @@ cp System.map rootfs/boot/System.map-2.4.17_mvl21
 ### C. Hard Disk & ATA Subsystem (`drivers/ide/`)
 - `ps2ide.c`: PS2 IDE host controller registration and DEV9 interface setup.
   - Contains DEV9 reset logic required to initialize GameStar SATA network/HDD adapter clones.
+  - Adapters without the SPEED chip (DEV9 id != 1, e.g. GameStar) are probed late: by hand via `/proc/ps2ide` (`pio`/`dma`) when the root is the MMCE image (disk = `/dev/hdc`), otherwise in PIO from `prepare_namespace()` right before `mount_root()` (`ps2ide_root_probe()`). Early probing hung the IOP; multi-block DMA hangs these adapters (`ps2idedma` forces the old path).
+  - Any hwif registered after `device_init()` needs `blk_dev[major].gd` (set in `init_gendisk()`), or `generic_make_request()` skips the APA segment remap and sub-partitions are read 8 sectors off.
   - `ps2ide_power_off()`: Synchronously flushes volatile drive write-cache (`WIN_FLUSH_CACHE` = 0xE7) and issues standby immediate (`WIN_STANDBYNOW1` = 0xE0) to park heads and spin down disks before hardware power is cut. Protects both Fat Expansion Bay drives and Slim SCPH-70000 soldered IDE drives.
 - `ps2dma.c`: PS2 IDE DMA engine.
   - Implements GameStar clone detection and DEV9 transfer register configuration (`DEV9M_BASE + 0x32`, `0x64`).
