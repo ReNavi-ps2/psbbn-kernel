@@ -79,6 +79,7 @@ struct fx_free_space {
 
 struct mmcefs_sb_info {
 	int		slot;		/* 0 or 1: device "mmce0:" / "mmce1:" */
+	char		dev[8];		/* IOP device: "mmceN:", or "massN:" */
 	uid_t		uid;
 	gid_t		gid;
 	unsigned short	fmask;

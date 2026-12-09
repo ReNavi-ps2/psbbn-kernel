@@ -112,6 +112,7 @@ cp System.map rootfs/boot/System.map-2.4.17_mvl21
 - `fs/ps2fs/`: APA/PFS driver, read-write since the journal/segment rewrite. Mounts are **read-only unless `-o unsafe_write`** is given. The format and Sony's modification rules are in `Documentation/filesystems/ps2fs-format.md`; keep the driver to them (journaled metadata, exact bitmap, dentry type bits, CLOSED attr).
 - `fs/exfat/`: exFAT driver built on FatFs R0.16 by ChaN plus Linux 2.4 VFS glue. Local FatFs changes are listed in `fs/exfat/README`.
 - `fs/mmcefs/`: Files on the SD card of an MMCE (SD2PSX, MemCard PRO2) through the IOP: a fileXio RPC client for `mmce0:`/`mmce1:`.
+  - `-o usb[=N]`: the USB drive through the IOP (`usbN:`, falling back to `massN:`) when booted from a USB disk image (`root=/dev/usb`, Linux has no USB then). Read-only use: writes through `bdmfs_fatfs` are broken (see `Documentation/filesystems/mmcefs.txt`).
   - On first mount it loads `iomanX.irx`, `fileXio.irx` and `mmceman.irx` (shipped in `fs/mmcefs/irx/`) with `arch/mips/ps2/loadfile.c` (IOP LOADFILE RPC).
   - Buffers the IOP reaches by DMA must come from the page allocator, since module data lives in vmalloc space.
   - Not yet tested on real hardware; status, test plan and pitfalls: `fs/mmcefs/README`.

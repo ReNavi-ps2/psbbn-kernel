@@ -69,9 +69,8 @@ char *mmcefs_build_path(struct dentry *dentry)
 	}
 	if (!*p)
 		*--p = '/';		/* the root directory */
-	p -= 6;
-	memcpy(p, "mmce0:", 6);
-	p[4] = '0' + sbi->slot;
+	p -= strlen(sbi->dev);
+	memcpy(p, sbi->dev, strlen(sbi->dev));
 	memmove(buf, p, buf + MMCEFS_PATH_MAX - p);
 	return buf;
 }
@@ -213,8 +212,7 @@ static void mmcefs_update_free(struct super_block *sb)
 	if (!mmcefs_getfree || sbi->free_state < 0)
 		return;
 
-	strcpy(dev, "mmce0:");
-	dev[4] = '0' + sbi->slot;
+	strcpy(dev, sbi->dev);
 	for (i = 0; ; i++) {
 		rv = fx_devctl(dev, MMCE_DEVCTL_GETFREE, NULL, 0, &fs,
 			       sizeof(fs));
@@ -350,12 +348,13 @@ static int mmcefs_load_irx(const char *name)
  * the IOP modules that are missing.  Called without fx_lock() (it reads
  * files), then probes with it.
  */
-static int mmcefs_prepare_iop(int slot, int load)
+static int mmcefs_prepare_iop(struct mmcefs_sb_info *sbi, int load)
 {
 	char dev[8];
+	int usb = sbi->dev[0] == 'u';
 	int rv;
 
-	sprintf(dev, "mmce%d:/", slot);
+	sprintf(dev, "%s/", sbi->dev);
 	down(&mmcefs_load_sem);
 	fx_lock();
 	rv = fx_bind();
@@ -379,7 +378,17 @@ static int mmcefs_prepare_iop(int slot, int load)
 	if (rv >= 0)
 		fx_dclose(rv);
 	fx_unlock();
-	if (rv == -ENODEV && load) {
+	if (rv == -ENODEV && usb) {
+		/* bdmfs_fatfs of ps2sdk registers the drive as "massN:" */
+		sprintf(sbi->dev, "mass%c:", sbi->dev[3]);
+		sprintf(dev, "%s/", sbi->dev);
+		fx_lock();
+		rv = fx_dopen(dev);
+		if (rv >= 0)
+			fx_dclose(rv);
+		fx_unlock();
+	}
+	if (rv == -ENODEV && load && !usb) {
 		mmcefs_load_irx("mmceman.irx");
 		fx_lock();
 		rv = fx_dopen(dev);
@@ -387,9 +396,14 @@ static int mmcefs_prepare_iop(int slot, int load)
 			fx_dclose(rv);
 		fx_unlock();
 	}
-	if (rv == -ENODEV)
+	if (rv == -ENODEV && usb)
+		printk(KERN_ERR "mmcefs: no %s device: the USB drivers of the "
+		       "IOP are loaded only when booting from a USB disk image "
+		       "(root=/dev/usb)\n",
+		       dev);
+	else if (rv == -ENODEV)
 		printk(KERN_ERR "mmcefs: no %s device: is mmceman.irx loaded "
-		       "and an MMCE in slot %d?\n", dev, slot + 1);
+		       "and an MMCE in slot %d?\n", dev, sbi->slot + 1);
 	else if (rv < 0)
 		printk(KERN_ERR "mmcefs: cannot open %s (%d)\n", dev, rv);
 out:
@@ -412,6 +426,18 @@ static int mmcefs_parse_options(char *options, struct mmcefs_sb_info *sbi,
 			*value++ = 0;
 		if (!strcmp(options, "noload")) {
 			*load = 0;
+		} else if (!strcmp(options, "usb")) {
+			/* "usb" or "usb=N": USB drive N (usbN:) through the
+			   IOP (usbmass_bd + bdmfs_fatfs, whose device is
+			   "massN:"), loaded by mmcehd for a disk image on USB
+			   (root=/dev/usb), when Linux has no USB of its own */
+			val = 0;
+			if (value && *value) {
+				val = simple_strtoul(value, &end, 0);
+				if (*end || val > 9)
+					goto bad;
+			}
+			sprintf(sbi->dev, "usb%lu:", val);
 		} else if (!strcmp(options, "slot") || !strcmp(options, "uid") ||
 			   !strcmp(options, "gid") || !strcmp(options, "umask") ||
 			   !strcmp(options, "fmask") ||
@@ -465,8 +491,13 @@ static struct super_block *mmcefs_read_super(struct super_block *sb,
 	sbi->gid = current->gid;
 	sbi->fmask = sbi->dmask = current->fs->umask;
 	sb->u.generic_sbp = sbi;
-	if (mmcefs_parse_options((char *)data, sbi, &load) ||
-	    mmcefs_prepare_iop(sbi->slot, load))
+	if (mmcefs_parse_options((char *)data, sbi, &load))
+		goto out;
+	if (!sbi->dev[0])
+		sprintf(sbi->dev, "mmce%d:", sbi->slot);
+	else
+		sbi->free_state = -1;	/* GETFREE is an MMCE command */
+	if (mmcefs_prepare_iop(sbi, load))
 		goto out;
 
 	sb->s_blocksize = 512;

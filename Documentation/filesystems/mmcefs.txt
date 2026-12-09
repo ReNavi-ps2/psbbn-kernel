@@ -37,6 +37,17 @@ Mount options
   umask=, fmask=, dmask=
                   Octal permission masks (default: the umask).
   noload          Do not load IOP modules; expect them to be running.
+  usb, usb=N      USB drive N (default 0) through the IOP instead of an
+                  MMCE: device usbN:, or massN: (the name bdmfs_fatfs of
+                  ps2sdk registers) when there is no usbN:.  Only when
+                  the system runs from a disk image on USB
+                  (root=/dev/usb): then the IOP owns the USB port and
+                  Linux has no /dev/sd*.  mmcefs loads no modules for it.
+                  GETFREE is not used (df shows 0).  Mount it read-only:
+                  writes through bdmfs_fatfs on exFAT are broken (new
+                  files and directories fail with EINTR, rename fails,
+                  data written in place is lost after a remount, and
+                  O_TRUNC deletes the file).
 
 Module parameters:
 
