@@ -66,6 +66,8 @@
 
 static int mmcehd_wanted;
 int mmcehd_registered;			/* ps2ide.c: HDD goes to ide1 */
+int mmcehd_usb_active;			/* usb-ohci-ps2.c: USB owned by IOP */
+static int mmcehd_usb_wanted;
 static char mmcehd_param[128];
 static char mmcehd_path[128];
 
@@ -140,6 +142,40 @@ static int __init mmcehd_load_mmceman(void)
 	mmceman_loaded = 1;
 	return mmcehd_load_irx("mmceman.irx", irx_mmceman,
 			       sizeof(irx_mmceman));
+}
+
+static int usb_loaded;
+
+static int __init mmcehd_load_usb(void)
+{
+	int rv, modres = -1;
+
+	if (usb_loaded)
+		return 0;
+	usb_loaded = 1;
+	rv = mmcehd_load_irx("bdm.irx", irx_bdm, sizeof(irx_bdm));
+	if (rv < 0)
+		return rv;
+	rv = mmcehd_load_irx("bdmfs_fatfs.irx", irx_bdmfs_fatfs,
+			     sizeof(irx_bdmfs_fatfs));
+	if (rv < 0)
+		return rv;
+	/* Release INT_USB from Sony IOPRP SBUS relay before usbd claims it */
+	ps2_load_module_buffer(irx_usb_unclaim, sizeof(irx_usb_unclaim),
+			       NULL, 0, &modres);
+	mmcehd_usb_active = 1;
+	modres = -1;
+	rv = ps2_load_module_buffer(irx_usbd_mini, sizeof(irx_usbd_mini),
+				    NULL, 0, &modres);
+	if (rv < 0 || modres == 1) {
+		printk(KERN_ERR "mmcehd: loading usbd_mini.irx failed (%d, %d)\n",
+		       rv, modres);
+		return rv < 0 ? rv : -ENODEV;
+	}
+	printk(KERN_INFO "mmcehd: loaded built-in usbd_mini.irx (IOP module %d)\n",
+	       rv);
+	return mmcehd_load_irx("usbmass_bd_mini.irx", irx_usbmass_bd_mini,
+			       sizeof(irx_usbmass_bd_mini));
 }
 
 static int __init mmcehd_prepare_fileio(void)
@@ -251,27 +287,65 @@ static int __init mmcehd_find_image(void)
 	};
 	const char *one[2];
 	const char **paths = defaults;
+	char norm[128];
 	loff_t size;
-	int i, fd = -ENOENT, parts;
+	int i, tries, fd = -ENOENT, parts;
 
 	if (mmcehd_param[0]) {
 		one[0] = mmcehd_param;
 		one[1] = NULL;
 		paths = one;
 	}
-	for (i = 0; paths[i]; i++) {
-		fd = mmcehd_open(paths[i]);
-		if (fd == -ENODEV && !mmceman_loaded) {
-			/* no mmceN: device yet */
-			mmcehd_load_mmceman();
+	if (mmcehd_usb_wanted ||
+	    (mmcehd_param[0] &&
+	     (strncmp(mmcehd_param, "mass", 4) == 0 ||
+	      strncmp(mmcehd_param, "usb", 3) == 0))) {
+		if (!mmcehd_param[0]) {
+			strcpy(norm, "mass0:/PSBBN/psbbn.img");
+		} else if (strncmp(mmcehd_param, "usb:", 4) == 0) {
+			strcpy(norm, "mass0:");
+			strncpy(norm + 6, mmcehd_param + 4, sizeof(norm) - 7);
+			norm[sizeof(norm) - 1] = 0;
+		} else if (strncmp(mmcehd_param, "usb", 3) == 0 &&
+			   mmcehd_param[3] >= '0' && mmcehd_param[3] <= '9' &&
+			   mmcehd_param[4] == ':') {
+			strcpy(norm, "mass");
+			strncpy(norm + 4, mmcehd_param + 3, sizeof(norm) - 5);
+			norm[sizeof(norm) - 1] = 0;
+		} else {
+			strncpy(norm, mmcehd_param, sizeof(norm) - 1);
+			norm[sizeof(norm) - 1] = 0;
+		}
+
+		if (mmcehd_load_usb() == 0) {
+			for (tries = 0; tries < 8; tries++) {
+				fd = mmcehd_open(norm);
+				if (fd >= 0) {
+					strcpy(mmcehd_path, norm);
+					break;
+				}
+				current->state = TASK_INTERRUPTIBLE;
+				schedule_timeout(HZ);
+			}
+			if (fd < 0)
+				printk(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
+				       norm, fd);
+		}
+	} else {
+		for (i = 0; paths[i]; i++) {
 			fd = mmcehd_open(paths[i]);
+			if (fd == -ENODEV && !mmceman_loaded) {
+				/* no mmceN: device yet */
+				mmcehd_load_mmceman();
+				fd = mmcehd_open(paths[i]);
+			}
+			if (fd >= 0) {
+				strcpy(mmcehd_path, paths[i]);
+				break;
+			}
+			printk(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
+			       paths[i], fd);
 		}
-		if (fd >= 0) {
-			strcpy(mmcehd_path, paths[i]);
-			break;
-		}
-		printk(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
-		       paths[i], fd);
 	}
 	if (fd < 0)
 		return fd;
@@ -300,6 +374,7 @@ static int __init mmcehd_find_image(void)
 	       mmcehd_capacity >> 11, parts);
 	return 0;
 bad:
+	mmcehd_usb_active = 0;
 	fx_lock();
 	fx_close(fd);
 	fx_unlock();
@@ -683,6 +758,16 @@ static int __init mmcehd_root_wanted(void)
 		}
 		p++;
 	}
+	p = saved_command_line;
+	while ((p = strstr(p, "root=/dev/usb")) != NULL) {
+		if (p == saved_command_line || p[-1] == ' ') {
+			mmcehd_usb_wanted = 1;
+			ROOT_DEV = MKDEV(MAJOR_NR, 1);
+			strcpy(root_device_name, "hda1");
+			return 1;
+		}
+		p++;
+	}
 	return 0;
 }
 
@@ -700,7 +785,8 @@ int __init mmcehd_init(void)
 			mmcecon_init(0, mmcehd_load_mmceman);
 		return 0;
 	}
-	printk(KERN_INFO "mmcehd: looking for the disk image on the MMCE\n");
+	printk(KERN_INFO "mmcehd: looking for the disk image on %s\n",
+	       mmcehd_usb_wanted ? "USB" : "the MMCE");
 	rv = fx_init();		/* normally done by init_mmcefs() */
 	if (rv)
 		return rv;
@@ -708,7 +794,7 @@ int __init mmcehd_init(void)
 	if (!mmcehd_stage)
 		return -ENOMEM;
 	rv = mmcehd_prepare_fileio();
-	if (!rv)
+	if (!rv && !mmcehd_usb_wanted)
 		mmcecon_init(1, mmcehd_load_mmceman);
 	if (rv || (rv = mmcehd_find_image())) {
 		printk(KERN_ERR "mmcehd: no usable disk image, using the "

@@ -12,11 +12,18 @@ running.  Install them on the PS2 root filesystem:
   file          source                                         sha256
   iomanX.irx    ps2sdk v2.0.0 + PSBBN compat, no-op shutdown   b38759959baf67f15a2651d80f562c89e14fea688034006ef536b9e3e218009d
   fileXio.irx   ps2sdk, ps2dev release v2.0.0 (2026-05-17)     d158651ca5fcf623e12913a27d0ab1b7f94b03c9e700e7bcc223cf898a7e6711
-  mmceman.irx   AKuHAK/mmceman renavi (OLD_MODLOAD=1)          8431deb5adee28470a48b06d2ab971e904a2e83e88b8a98fb4d2f99159923f8d
-  poweroff.irx  ps2sdk v2.0.0                                  2de34ce2aa4f2f65d74594c27282ccf036083b49dd8a167849dbba3c7ba1ad5d
+  mmceman.irx         AKuHAK/mmceman renavi (OLD_MODLOAD=1)          8431deb5adee28470a48b06d2ab971e904a2e83e88b8a98fb4d2f99159923f8d
+  poweroff.irx        ps2sdk v2.0.0                                  2de34ce2aa4f2f65d74594c27282ccf036083b49dd8a167849dbba3c7ba1ad5d
+  bdm.irx             ps2sdk                                         8dcd6ed914f1dea04bd5b42bfaa07c44d9b2695f04ae48af5e28680b4b8fd903
+  bdmfs_fatfs.irx     ps2sdk + O(1) exFAT seek, FASTSEEK, iomanX     92afd218bf9807f19f775b39680930e9d6837721e55dd3c8433d1a283c2b672a
+  usb_unclaim.irx     release IOP_IRQ_USB before loading usbd_mini   57744836bd76c4afc929c049695185cc4628a3cce0449cf019e82a60a8cead1c
+  usbd_mini.irx       ps2sdk                                         1553fa7e9b207bd8cf75c63a2eaec183bf37f2f1234a5dd58605c7f6f90c7d22
+  usbmass_bd_mini.irx ps2sdk                                         bd30565d66e381aa61dc3a27282ccf036083b49dd8a167849dbba3c7ba1ad5d
 
-iomanX.irx and fileXio.irx are part of ps2sdk (https://github.com/ps2dev/ps2sdk),
-licensed under the Academic Free License 2.0 (LICENSE.ps2sdk).
+iomanX.irx, fileXio.irx, bdm.irx, bdmfs_fatfs.irx, usbd_mini.irx, and usbmass_bd_mini.irx
+are part of ps2sdk (https://github.com/ps2dev/ps2sdk), licensed under the Academic Free
+License 2.0 (LICENSE.ps2sdk). bdmfs_fatfs.irx is rebuilt with iomanX imports (matching
+iomanX.irx without hook_ioman), FF_USE_FASTSEEK=1, and O(1) seek for contiguous exFAT files.
 mmceman.irx is by the MMCE authors (https://github.com/ps2-mmce/mmceman),
 licensed under the MIT license (LICENSE.mmceman).  It is built from source,
 branch renavi of https://github.com/AKuHAK/mmceman: upstream main (SIO2

@@ -34,6 +34,12 @@ static int __init ps2_ohci_init(void)
 {
 	int ret;
 	extern int ps2_deckard_usb_setup(void);
+	extern int mmcehd_usb_active;
+
+	if (mmcehd_usb_active) {
+		printk(KERN_INFO "usb-ohci-ps2: skipped (USB owned by IOP mmcehd)\n");
+		return 0;
+	}
 
 	/* Deckard (SCPH-75000+): USB interrupts by SIF, see drivers/ps2/deckard.c */
 	ps2_deckard_usb_setup();
@@ -50,8 +56,8 @@ static int __init ps2_ohci_init(void)
 
 static void __exit ps2_ohci_exit(void)
 {
-
-	hc_remove_ohci(ps2_ohci);
+	if (ps2_ohci)
+		hc_remove_ohci(ps2_ohci);
 }
 
 module_init(ps2_ohci_init);
