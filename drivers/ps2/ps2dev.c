@@ -422,6 +422,10 @@ static void ps2gif_reset(void)
 
 static int ps2gs_open_count = 0;	/* only one process can open */
 
+#ifdef CONFIG_PS2_CONSOLE
+extern void ps2con_bootlog_end(void);	/* drivers/video/ps2con.c */
+#endif
+
 static int ps2gs_open(struct inode *inode, struct file *file)
 {
     struct dma_device *dev;
@@ -435,6 +439,9 @@ static int ps2gs_open(struct inode *inode, struct file *file)
 	return -ENOMEM;
     }
     file->private_data = dev;
+#ifdef CONFIG_PS2_CONSOLE
+    ps2con_bootlog_end();
+#endif
     MOD_INC_USE_COUNT;
     return 0;
 }

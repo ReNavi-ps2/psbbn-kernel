@@ -31,6 +31,7 @@ struct ps2dpy {
     int userfont;			/* != 0 if fontdata kmalloc()ed */
     unsigned char fgshift, bgshift;
     unsigned short charmask;		/* 0xff or 0x1ff */
+    int xoff, yoff;			/* text area origin (overscan margin) */
 };
 
 #define fontwidth(p)	((p)->_fontwidth)

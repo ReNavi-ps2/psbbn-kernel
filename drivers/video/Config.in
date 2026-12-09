@@ -559,6 +559,7 @@ tristate 'Support for PlayStation 2 console device' CONFIG_PS2_CONSOLE
 if [ "$CONFIG_PS2_CONSOLE" = "y" ]; then
    bool '  Console scrollback support' CONFIG_PS2_CONSOLE_SCROLLBACK
    bool '  Allocate large DMA buffer for console' CONFIG_PS2_CONSOLE_LARGEBUF
+   bool '  Boot log on screen until /dev/ps2gs is opened (graphics boot)' CONFIG_PS2_CONSOLE_BOOTLOG
    define_bool CONFIG_DUMMY_CONSOLE y
    define_bool CONFIG_FONT_8x8 y
    define_bool CONFIG_FONT_8x16 y

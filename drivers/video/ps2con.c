@@ -93,6 +93,31 @@ static unsigned int ps2_cmap[] = {
 };
 
 static struct ps2_screeninfo defaultinfo;
+
+/*
+ * Boot log on screen (ReNavi): PSBBN boots with "graphics", so the console
+ * normally stays off and the PlayStation 2 logo stays on screen until the
+ * splash. With bootlog the console shows kernel messages inside an overscan
+ * margin until the first open of /dev/ps2gs, then hands the screen back
+ * (dummy console, as with "graphics").  bootlog=0/1 overrides the default.
+ */
+#ifdef CONFIG_PS2_CONSOLE_BOOTLOG
+static int bootlog = 1;
+#else
+static int bootlog = 0;
+#endif
+static int bootlog_active = 0;
+
+static int __init bootlog_setup(char *options)
+{
+    bootlog = simple_strtol(options, NULL, 0) != 0;
+    return 1;
+}
+
+__setup("bootlog=", bootlog_setup);
+
+#define TX(p, x)	((x) + (p)->xoff)
+#define TY(p, y)	((y) + (p)->yoff)
 static struct ps2dpy ps2dpy[MAX_NR_CONSOLES];
 static int currcon = 0;
 
@@ -207,13 +232,27 @@ static const char *ps2con_startup(void)
     done = 1;
 
     ps2con_initinfo(&defaultinfo);
+    if (bootlog_active && defaultinfo.mode == PS2_GS_VESA) {
+	defaultinfo.mode = PS2_GS_DTV;
+	defaultinfo.res = 0;			/* 480p */
+	defaultinfo.w = 720;
+	defaultinfo.h = 480;
+    } else if (bootlog_active &&
+	       (defaultinfo.mode == PS2_GS_NTSC || defaultinfo.mode == PS2_GS_PAL) &&
+	       !(defaultinfo.res & PS2_GS_INTERLACE) && defaultinfo.h < 400) {
+	/* same 480i as BB.ELF and bn_asap: no extra TV resync, 8x16 font */
+	defaultinfo.res = PS2_GS_INTERLACE;
+	defaultinfo.h *= 2;
+    }
     ps2gs_screeninfo(&defaultinfo, NULL);
     ps2con_gsp_init();
     ps2gs_screeninfo_hook = ps2con_get_screeninfo;
 
     cursor_blink_rate = DEFAULT_CURSOR_BLINK_RATE;
-    cursor_timer.expires = jiffies+HZ/50;
-    add_timer(&cursor_timer);
+    if (!bootlog_active) {		/* no cursor in the boot log */
+	cursor_timer.expires = jiffies+HZ/50;
+	add_timer(&cursor_timer);
+    }
 
     return display_desc;
 }
@@ -258,6 +297,8 @@ static void ps2con_setup(int con, int init, int logo)
     if (con != fg_console)
 	logo = 0;
 #endif
+    if (bootlog_active)
+	logo = 0;
 
 #ifdef CONFIG_PS2_CONSOLE_SCROLLBACK
     if (con == fg_console) {   
@@ -315,8 +356,14 @@ static void ps2con_setup(int con, int init, int logo)
     old_cols = conp->vc_cols;
     old_rows = conp->vc_rows;
 
-    nr_cols = p->info.w / fontwidth(p);
-    nr_rows = p->info.h / fontheight(p);
+    p->xoff = p->yoff = 0;
+    if (bootlog_active) {
+	/* ~5% of the width and ~6% of the height on every side */
+	p->xoff = (p->info.w / 20 + fontwidth(p) - 1) / fontwidth(p) * fontwidth(p);
+	p->yoff = (p->info.h / 16 + fontheight(p) - 1) / fontheight(p) * fontheight(p);
+    }
+    nr_cols = (p->info.w - 2 * p->xoff) / fontwidth(p);
+    nr_rows = (p->info.h - 2 * p->yoff) / fontheight(p);
 
     if (logo) {
     	/* Need to make room for the logo */
@@ -461,10 +508,10 @@ static void ps2con_clear(struct vc_data *conp, int sy, int sx, int height,
     *gsp++ = 0x5510;
     *gsp++ = 0x006 + (ctx << 9);				/* PRIM */
     *gsp++ = ps2_cmap[attr_bgcol_ec(p, conp)];			/* RGBAQ */
-    *gsp++ = PACK32(sx * fontwidth(p) * 16, sy * fontheight(p) * 16);
+    *gsp++ = PACK32(TX(p, sx * fontwidth(p)) * 16, TY(p, sy * fontheight(p)) * 16);
 								/* XYZ2 */
-    *gsp++ = PACK32((sx + width) * fontwidth(p) * 16,
-		    (sy + height) * fontheight(p) * 16);	/* XYZ2 */
+    *gsp++ = PACK32(TX(p, (sx + width) * fontwidth(p)) * 16,
+		    TY(p, (sy + height) * fontheight(p)) * 16);	/* XYZ2 */
 
     ps2con_gsp_send(ALIGN16(6 * 8));
 
@@ -714,7 +761,7 @@ static void ps2con_putc(struct vc_data *conp, int ch, int ypos, int xpos)
     *gsp++ = (u64)0 | ((u64)p->info.fbp << 32) |
 	((u64)p->fbw << 48) | ((u64)p->info.psm << 56);
     *gsp++ = PS2_GS_BITBLTBUF;
-    *gsp++ = PACK64(0, PACK32(xpos * fontwidth(p), ypos * fontheight(p)));
+    *gsp++ = PACK64(0, PACK32(TX(p, xpos * fontwidth(p)), TY(p, ypos * fontheight(p))));
     *gsp++ = PS2_GS_TRXPOS;
     *gsp++ = PACK64(fontwidth(p), fontheight(p));
     *gsp++ = PS2_GS_TRXREG;
@@ -766,7 +813,7 @@ static void ps2con_putcs(struct vc_data *conp, const unsigned short *s, int coun
 	*gsp++ = (u64)0 | ((u64)p->info.fbp << 32) |
 	    ((u64)p->fbw << 48) | ((u64)p->info.psm << 56);
 	*gsp++ = PS2_GS_BITBLTBUF;
-	*gsp++ = PACK64(0, PACK32(xpos * fontwidth(p), ypos * fontheight(p)));
+	*gsp++ = PACK64(0, PACK32(TX(p, xpos * fontwidth(p)), TY(p, ypos * fontheight(p))));
 	*gsp++ = PS2_GS_TRXPOS;
 	*gsp++ = PACK64(fontwidth(p) * dc, fontheight(p));
 	*gsp++ = PS2_GS_TRXREG;
@@ -793,6 +840,9 @@ static void ps2con_cursor(struct vc_data *conp, int mode)
     int unit = conp->vc_num;
     struct ps2dpy *p = &ps2dpy[unit];
     int y = conp->vc_y;
+
+    if (bootlog_active)
+	return;
 
 #ifdef CONFIG_PS2_CONSOLE_SCROLLBACK
     if (mode & CM_SOFTBACK) {
@@ -1033,16 +1083,16 @@ static void ps2con_bmove(struct vc_data *conp, int sy, int sx, int dy, int dx,
 
     if (sy > dy || (sy == dy && sx > dx)) {
 	/* copy region LT -> RB */
-	*gsp++ = PACK64(PACK32(sx * fontwidth(p),
-			       sy * fontheight(p)),
-			PACK32(dx * fontwidth(p),
-			       dy * fontheight(p)) + (0 << 27));
+	*gsp++ = PACK64(PACK32(TX(p, sx * fontwidth(p)),
+			       TY(p, sy * fontheight(p))),
+			PACK32(TX(p, dx * fontwidth(p)),
+			       TY(p, dy * fontheight(p))) + (0 << 27));
     } else {
 	/* copy region RB -> LT */
-	*gsp++ = PACK64(PACK32(sx * fontwidth(p),
-			       sy * fontheight(p)),
-			PACK32(dx * fontwidth(p),
-			       dy * fontheight(p)) + (3 << 27));
+	*gsp++ = PACK64(PACK32(TX(p, sx * fontwidth(p)),
+			       TY(p, sy * fontheight(p))),
+			PACK32(TX(p, dx * fontwidth(p)),
+			       TY(p, dy * fontheight(p))) + (3 << 27));
     }
 
     *gsp++ = PS2_GS_TRXPOS;
@@ -1578,18 +1628,18 @@ static void ps2con_revc(struct vc_data *conp, int sy, int sx,
     *gsp++ = PS2_GIFTAG_SET_TOPHALF(1, 1, 0, 0, PS2_GIFTAG_FLG_REGLIST, 3);
     *gsp++ = 0x551;
     *gsp++ = 0xffffff;						/* RGBAQ */
-    *gsp++ = PACK32(sx * fontwidth(p) * 16, sy * fontheight(p) * 16);
+    *gsp++ = PACK32(TX(p, sx * fontwidth(p)) * 16, TY(p, sy * fontheight(p)) * 16);
 								/* XYZ2 */
-    *gsp++ = PACK32((sx + width) * fontwidth(p) * 16,
-		    (sy + height) * fontheight(p) * 16);	/* XYZ2 */
+    *gsp++ = PACK32(TX(p, (sx + width) * fontwidth(p)) * 16,
+		    TY(p, (sy + height) * fontheight(p)) * 16);	/* XYZ2 */
 
     ps2con_gsp_send(ALIGN16(9 * 8));
 }
 
 static void ps2con_clear_margins(struct vc_data *conp, struct ps2dpy *p)
 {
-    unsigned int right_start = conp->vc_cols * fontwidth(p);
-    unsigned int bottom_start = conp->vc_rows * fontheight(p);
+    unsigned int right_start = TX(p, conp->vc_cols * fontwidth(p));
+    unsigned int bottom_start = TY(p, conp->vc_rows * fontheight(p));
     u64 *gsp;
     int ctx = 0;
 
@@ -1726,10 +1776,27 @@ static int graphics_setup(char *options)
 
 __setup("graphics", graphics_setup);
 
+/* Called on the first open of /dev/ps2gs: the program owns the GS now. */
+void ps2con_bootlog_end(void)
+{
+    if (!bootlog_active)
+	return;
+    acquire_console_sem();
+    bootlog_active = 0;
+    ps2gs_screeninfo_hook = NULL;
+    del_timer(&cursor_timer);
+    cursor_on = 0;
+    take_over_console(&dummy_con, 0, MAX_NR_CONSOLES - 1, 1);
+    release_console_sem();
+}
+
 int __init ps2_console_init(void)
 {
-    if (!graphics_boot) {
+    if (!graphics_boot || bootlog) {
+	bootlog_active = graphics_boot;
 	take_over_console(&ps2_con, 0, MAX_NR_CONSOLES - 1, 1);
+	if (bootlog_active)
+	    printk("ps2con: boot log on screen until /dev/ps2gs is opened\n");
     } else {
 	/* get current crtmode */
 	struct ps2_crtmode crtmode;
