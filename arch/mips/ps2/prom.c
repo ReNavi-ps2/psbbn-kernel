@@ -19,6 +19,11 @@
 #include <asm/ps2/sbcall.h>
 #include <asm/ps2/bootinfo.h>
 #include "ps2.h"
+#ifdef CONFIG_PS2_CONSOLE_BOOTLOG
+#include <linux/string.h>
+#include <linux/ps2/gs.h>
+#include <asm/ps2/eedev.h>
+#endif
 
 #define SBIOS_BASE	0x80001000
 #define SBIOS_ENTRY	0
@@ -89,6 +94,16 @@ void __init prom_init(int argc, char **argv, char **envp)
 	    strncpy(arcs_cmdline, ps2_bootinfo->opt_string, COMMAND_LINE_SIZE);
 	    arcs_cmdline[COMMAND_LINE_SIZE - 1] = '\0';
 	}
+
+#ifdef CONFIG_PS2_CONSOLE_BOOTLOG
+	/* Boot log (drivers/video/ps2con.c): black screen from kernel entry
+	   until the console shows text. The loader's colour markers or its
+	   logo mean the kernel was never entered. */
+	if (strstr(arcs_cmdline, "bootlog=0") == NULL) {
+	    store_double(GSSREG1(PS2_GSSREG_BGCOLOR), 0);
+	    store_double(GSSREG1(PS2_GSSREG_PMODE), 1 << 2);	/* both circuits off */
+	}
+#endif
 
 	sbios_signature = *(unsigned long *)
 	    (ps2_bootinfo->sbios_base + SBIOS_SIGNATURE);
