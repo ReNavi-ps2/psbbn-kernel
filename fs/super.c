@@ -928,6 +928,8 @@ static void __init get_fs_names(char *page)
 	*s = '\0';
 }
 
+extern char saved_command_line[];
+
 void __init mount_root(void)
 {
 	struct nameidata root_nd;
@@ -1031,6 +1033,10 @@ retry:
 		printk ("VFS: Cannot open root device \"%s\" or %s\n",
 			root_device_name, kdevname (ROOT_DEV));
 		printk ("Please append a correct \"root=\" boot option\n");
+		printk ("Kernel command line: %s\n", saved_command_line);
+#ifdef CONFIG_PS2_MMCEFS
+		{ extern void mmcehd_root_report(void); mmcehd_root_report(); }
+#endif
 		panic("VFS: Unable to mount root fs on %s",
 			kdevname(ROOT_DEV));
 	}

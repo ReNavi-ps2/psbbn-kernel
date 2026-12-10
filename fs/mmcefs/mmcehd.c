@@ -28,6 +28,7 @@
 
 #include <linux/config.h>
 #include <linux/kernel.h>
+#include <stdarg.h>
 #include <linux/init.h>
 #include <linux/sched.h>
 #include <linux/slab.h>
@@ -94,6 +95,44 @@ static unsigned long st_busy;		/* jiffies spent in transfers */
 static int st_unknown_ioctls;
 
 /*
+ * The last mmcehd messages, repeated by mmcehd_root_report() when the root
+ * cannot be mounted: on the boot screen the reason has scrolled away by then.
+ */
+#define MMCEHD_LOG_LINES 4
+static char mmcehd_last[MMCEHD_LOG_LINES][100];
+static int mmcehd_last_n;
+
+static void mmcehd_log(const char *fmt, ...)
+{
+	char *b = mmcehd_last[mmcehd_last_n++ % MMCEHD_LOG_LINES];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(b, sizeof(mmcehd_last[0]), fmt, ap);
+	va_end(ap);
+	printk("%s", b);
+}
+
+/* Called by mount_root() just before the "Unable to mount root fs" panic */
+void mmcehd_root_report(void)
+{
+	int i, n = mmcehd_last_n;
+	char *b;
+
+	if (!mmcehd_wanted) {
+		printk("mmcehd: not asked for (root=/dev/mmce, root=/dev/usb "
+		       "or mmce[=path]), root is the internal HDD\n");
+		return;
+	}
+	for (i = n > MMCEHD_LOG_LINES ? n - MMCEHD_LOG_LINES : 0; i < n; i++) {
+		b = mmcehd_last[i % MMCEHD_LOG_LINES];
+		if (b[0] == '<' && b[1] && b[2] == '>')
+			b += 3;		/* drop the log level */
+		printk("%s", b);
+	}
+}
+
+/*
  * "mmce" uses the default image paths, "mmce=<path>" one IOP path such as
  * mmce1:/PSBBN/psbbn.img.  From Sony's boot loader use its --root/-rt
  * argument "/dev/mmce" instead (see mmcehd_root_wanted()).
@@ -122,12 +161,12 @@ static int __init mmcehd_load_irx(const char *name, const u8 *image,
 
 	rv = ps2_load_module_buffer(image, size, NULL, 0, &modres);
 	if (rv < 0)
-		printk(KERN_ERR "mmcehd: loading %s failed (%d)\n", name, rv);
+		mmcehd_log(KERN_ERR "mmcehd: loading %s failed (%d)\n", name, rv);
 	else if (modres == 1)
-		printk(KERN_WARNING "mmcehd: %s did not stay resident\n",
+		mmcehd_log(KERN_WARNING "mmcehd: %s did not stay resident\n",
 		       name);
 	else
-		printk(KERN_INFO "mmcehd: loaded built-in %s (IOP module "
+		mmcehd_log(KERN_INFO "mmcehd: loaded built-in %s (IOP module "
 		       "%d)\n", name, rv);
 	return rv < 0 ? rv : 0;
 }
@@ -168,11 +207,11 @@ static int __init mmcehd_load_usb(void)
 	rv = ps2_load_module_buffer(irx_usbd_mini, sizeof(irx_usbd_mini),
 				    NULL, 0, &modres);
 	if (rv < 0 || modres == 1) {
-		printk(KERN_ERR "mmcehd: loading usbd_mini.irx failed (%d, %d)\n",
+		mmcehd_log(KERN_ERR "mmcehd: loading usbd_mini.irx failed (%d, %d)\n",
 		       rv, modres);
 		return rv < 0 ? rv : -ENODEV;
 	}
-	printk(KERN_INFO "mmcehd: loaded built-in usbd_mini.irx (IOP module %d)\n",
+	mmcehd_log(KERN_INFO "mmcehd: loaded built-in usbd_mini.irx (IOP module %d)\n",
 	       rv);
 	return mmcehd_load_irx("usbmass_bd_mini.irx", irx_usbmass_bd_mini,
 			       sizeof(irx_usbmass_bd_mini));
@@ -194,7 +233,7 @@ static int __init mmcehd_prepare_fileio(void)
 		fx_unlock();
 	}
 	if (rv)
-		printk(KERN_ERR "mmcehd: fileXio RPC service not available "
+		mmcehd_log(KERN_ERR "mmcehd: fileXio RPC service not available "
 		       "(%d)\n", rv);
 	return rv;
 }
@@ -248,7 +287,7 @@ static int __init mmcehd_check_apa(void)
 		rv = mmcehd_read_locked(lba, h, 2);
 		fx_unlock();
 		if (rv) {
-			printk(KERN_ERR "mmcehd: cannot read the APA header "
+			mmcehd_log(KERN_ERR "mmcehd: cannot read the APA header "
 			       "at sector %lu (%d)\n", lba, rv);
 			return -EIO;
 		}
@@ -256,13 +295,13 @@ static int __init mmcehd_check_apa(void)
 			sum += le32_to_cpu(h[i]);
 		if (le32_to_cpu(h[1]) != APA_MAGIC ||
 		    le32_to_cpu(h[0]) != sum) {
-			printk(KERN_ERR "mmcehd: no valid APA header at sector "
+			mmcehd_log(KERN_ERR "mmcehd: no valid APA header at sector "
 			       "%lu\n", lba);
 			return -EINVAL;
 		}
 		if (le32_to_cpu(h[16]) != lba || !le32_to_cpu(h[17]) ||
 		    le32_to_cpu(h[17]) > mmcehd_capacity - lba) {
-			printk(KERN_ERR "mmcehd: APA partition at sector %lu "
+			mmcehd_log(KERN_ERR "mmcehd: APA partition at sector %lu "
 			       "does not fit the image\n", lba);
 			return -EINVAL;
 		}
@@ -270,12 +309,12 @@ static int __init mmcehd_check_apa(void)
 		if (lba == 0)
 			return n + 1;
 		if (lba >= mmcehd_capacity) {
-			printk(KERN_ERR "mmcehd: APA chain leaves the image "
+			mmcehd_log(KERN_ERR "mmcehd: APA chain leaves the image "
 			       "(sector %lu)\n", lba);
 			return -EINVAL;
 		}
 	}
-	printk(KERN_ERR "mmcehd: APA chain does not end\n");
+	mmcehd_log(KERN_ERR "mmcehd: APA chain does not end\n");
 	return -EINVAL;
 }
 
@@ -328,7 +367,7 @@ static int __init mmcehd_find_image(void)
 				schedule_timeout(HZ);
 			}
 			if (fd < 0)
-				printk(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
+				mmcehd_log(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
 				       norm, fd);
 		}
 	} else {
@@ -343,7 +382,7 @@ static int __init mmcehd_find_image(void)
 				strcpy(mmcehd_path, paths[i]);
 				break;
 			}
-			printk(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
+			mmcehd_log(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
 			       paths[i], fd);
 		}
 	}
@@ -356,12 +395,12 @@ static int __init mmcehd_find_image(void)
 	mmcehd_pos = -1;
 	fx_unlock();
 	if (size < 0 || size < 4 * 1024 * 1024) {
-		printk(KERN_ERR "mmcehd: %s: bad size %Ld\n", mmcehd_path,
+		mmcehd_log(KERN_ERR "mmcehd: %s: bad size %Ld\n", mmcehd_path,
 		       (long long)size);
 		goto bad;
 	}
 	if ((size >> 9) > 0xffffffffULL) {
-		printk(KERN_WARNING "mmcehd: using the first 2 TiB of %s\n",
+		mmcehd_log(KERN_WARNING "mmcehd: using the first 2 TiB of %s\n",
 		       mmcehd_path);
 		size = 0xffffffffULL << 9;
 	}
@@ -369,7 +408,7 @@ static int __init mmcehd_find_image(void)
 	parts = mmcehd_check_apa();
 	if (parts < 0)
 		goto bad;
-	printk(KERN_INFO "mmcehd: %s: %lu sectors (%lu MiB), %d APA "
+	mmcehd_log(KERN_INFO "mmcehd: %s: %lu sectors (%lu MiB), %d APA "
 	       "headers\n", mmcehd_path, mmcehd_capacity,
 	       mmcehd_capacity >> 11, parts);
 	return 0;
@@ -486,7 +525,7 @@ static int mmcehd_transfer(struct request *req)
 			break;
 		st_retries++;
 		if (st_retries <= 20)
-			printk(KERN_WARNING "mmcehd: %s of %lu sectors at %lu "
+			mmcehd_log(KERN_WARNING "mmcehd: %s of %lu sectors at %lu "
 			       "failed (%d), retry %d\n",
 			       req->cmd == WRITE ? "write" : "read",
 			       req->nr_sectors, req->sector, rv, i + 1);
@@ -543,7 +582,7 @@ static int mmcehd_thread(void *unused)
 		if (rv) {
 			st_errors++;
 			if (st_errors <= 20)
-				printk(KERN_ERR "mmcehd: %s of %lu sectors at "
+				mmcehd_log(KERN_ERR "mmcehd: %s of %lu sectors at "
 				       "%lu failed (%d)\n",
 				       req->cmd == WRITE ? "write" : "read",
 				       req->nr_sectors, req->sector, rv);
@@ -675,7 +714,7 @@ static int mmcehd_ioctl(struct inode *inode, struct file *file,
 		return blk_ioctl(inode->i_rdev, cmd, arg);
 	}
 	if (st_unknown_ioctls++ < 16)
-		printk(KERN_INFO "mmcehd: unsupported ioctl 0x%x on hda%d "
+		mmcehd_log(KERN_INFO "mmcehd: unsupported ioctl 0x%x on hda%d "
 		       "from %s\n", cmd, minor, current->comm);
 	return -EINVAL;
 }
@@ -727,7 +766,7 @@ static int mmcehd_reboot(struct notifier_block *nb, unsigned long code,
 		fx_close(mmcehd_fd);
 		mmcehd_fd = -1;
 		mmcehd_pos = -1;
-		printk(KERN_INFO "mmcehd: %s closed\n", mmcehd_path);
+		mmcehd_log(KERN_INFO "mmcehd: %s closed\n", mmcehd_path);
 	}
 	fx_unlock();
 	return NOTIFY_DONE;
@@ -785,7 +824,7 @@ int __init mmcehd_init(void)
 			mmcecon_init(0, mmcehd_load_mmceman);
 		return 0;
 	}
-	printk(KERN_INFO "mmcehd: looking for the disk image on %s\n",
+	mmcehd_log(KERN_INFO "mmcehd: looking for the disk image on %s\n",
 	       mmcehd_usb_wanted ? "USB" : "the MMCE");
 	rv = fx_init();		/* normally done by init_mmcefs() */
 	if (rv)
@@ -797,14 +836,14 @@ int __init mmcehd_init(void)
 	if (!rv && !mmcehd_usb_wanted)
 		mmcecon_init(1, mmcehd_load_mmceman);
 	if (rv || (rv = mmcehd_find_image())) {
-		printk(KERN_ERR "mmcehd: no usable disk image, using the "
+		mmcehd_log(KERN_ERR "mmcehd: no usable disk image, using the "
 		       "internal HDD\n");
 		goto fail;
 	}
 
 	rv = register_blkdev(MAJOR_NR, "mmcehd", &mmcehd_fops);
 	if (rv) {
-		printk(KERN_ERR "mmcehd: major %d is taken (%d)\n", MAJOR_NR,
+		mmcehd_log(KERN_ERR "mmcehd: major %d is taken (%d)\n", MAJOR_NR,
 		       rv);
 		goto fail_close;
 	}
@@ -837,7 +876,7 @@ int __init mmcehd_init(void)
 	rv = kernel_thread(mmcehd_thread, NULL, CLONE_FS | CLONE_FILES |
 			   CLONE_SIGHAND);
 	if (rv < 0) {
-		printk(KERN_ERR "mmcehd: no I/O thread (%d)\n", rv);
+		mmcehd_log(KERN_ERR "mmcehd: no I/O thread (%d)\n", rv);
 		del_gendisk(&mmcehd_gendisk);
 		blk_dev[MAJOR_NR].gd = NULL;
 		blk_cleanup_queue(q);
@@ -852,7 +891,7 @@ int __init mmcehd_init(void)
 	register_reboot_notifier(&mmcehd_notifier);
 	create_proc_read_entry("mmcehd", 0, NULL, mmcehd_proc, NULL);
 	mmcehd_registered = 1;
-	printk(KERN_INFO "mmcehd: %s is /dev/hda; the internal HDD, if any, "
+	mmcehd_log(KERN_INFO "mmcehd: %s is /dev/hda; the internal HDD, if any, "
 	       "is /dev/hdc\n", mmcehd_path);
 	return 0;
 
