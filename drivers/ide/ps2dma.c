@@ -255,6 +255,17 @@ int report_drive_dmaing (ide_drive_t *drive)
  */
 
 /*
+ * IDENTIFY word 76 (Serial ATA capabilities) is 0 or 0xffff on parallel ATA
+ * drives; a bridge passes the SATA drive's IDENTIFY through.
+ */
+static int ps2_ide_is_sata(ide_drive_t *drive)
+{
+	unsigned short w76 = drive->id ? drive->id->words76_79[0] : 0;
+
+	return w76 != 0 && w76 != 0xffff;
+}
+
+/*
  * Switch the drive to the fastest UDMA mode it reports, down to UDMA4
  * (or UDMA2..0 on GameStar adapters whose SATA bridges often fail at UDMA4+).
  */
@@ -270,6 +281,18 @@ static void ps2_ide_set_udma(ide_drive_t *drive)
 		return;
 	max_mode = (priv && priv->is_gamestar) ? 2 : 6;
 	min_mode = (priv && priv->is_gamestar) ? 0 : 4;
+	if (ps2_ide_is_sata(drive) && max_mode > 2) {
+		/*
+		 * A SATA drive on a SATA-IDE bridge (SATA mods of the Sony
+		 * adapter, M.2 converters): at UDMA5..4 the bridges time out
+		 * ("timeout waiting for DMA", status 0x80) and every reset
+		 * costs seconds; UDMA2 works (2026-12-10, SCPH-35003).
+		 */
+		max_mode = 2;
+		min_mode = 0;
+		printk("%s: SATA drive behind a bridge, UDMA2 at most\n",
+		       drive->name);
+	}
 	for (mode = max_mode; mode >= min_mode; mode--) {
 		if (!(id->dma_ultra & (1 << mode)))
 			continue;
