@@ -34,10 +34,10 @@ static int __init ps2_ohci_init(void)
 {
 	int ret;
 	extern int ps2_deckard_usb_setup(void);
-	extern int mmcehd_usb_active;
+	extern int vhdd_usb_active;
 
-	if (mmcehd_usb_active) {
-		printk(KERN_INFO "usb-ohci-ps2: skipped (USB owned by IOP mmcehd)\n");
+	if (vhdd_usb_active) {
+		printk(KERN_INFO "usb-ohci-ps2: skipped (USB owned by IOP vhdd)\n");
 		return 0;
 	}
 

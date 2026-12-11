@@ -202,7 +202,7 @@ void ps2_ide_setup_dma(ide_hwif_t *hwif);
 #endif
 
 /*
- * Booted from a disk image on the MMCE (mmcehd.c took major 3 before
+ * Booted from a disk image on the MMCE (vhdd.c took major 3 before
  * ide_init()): the HDD/adapter is not touched at boot at all.  ide1 is
  * reserved for it (/dev/hdc, major 22) and probed later, by hand, with
  * "echo dma > /proc/ps2ide" or "echo pio > /proc/ps2ide" -- for testing
@@ -211,7 +211,7 @@ void ps2_ide_setup_dma(ide_hwif_t *hwif);
  * probe hangs the machine the last line shows where.
  */
 #ifdef CONFIG_PS2_MMCEFS
-extern int mmcehd_registered;
+extern int vhdd_registered;
 #endif
 static int late_index = -1;
 static int late_mode;		/* 1 MMCE root: by hand, 2 GameStar: at root */
@@ -307,7 +307,7 @@ void __init ps2_hdd_register(void)
 	int late = 0;
 
 #ifdef CONFIG_PS2_MMCEFS
-	if (mmcehd_registered) {
+	if (vhdd_registered) {
 		/* a non-zero data port makes ide_register_hw() skip slot 0,
 		 * noprobe keeps it unprobed */
 		ide_hwifs[0].hw.io_ports[IDE_DATA_OFFSET] = ~0UL;

@@ -124,6 +124,7 @@ extern int fx_close(int fd);
 extern int fx_read(int fd, void *buf, int size);
 extern int fx_write(int fd, const void *buf, int size);
 extern loff_t fx_lseek64(int fd, loff_t offset, int whence);
+extern u32 fx_lseek(int fd, int offset, int whence);
 extern int fx_getstat(const char *path, struct fx_stat *st);
 extern int fx_dopen(const char *path);
 extern int fx_dread(int fd, struct fx_dirent *de);
@@ -157,7 +158,7 @@ extern struct inode_operations mmcefs_dir_inode_operations;
 extern struct file_operations mmcefs_dir_operations;
 extern struct dentry_operations mmcefs_dentry_ops;
 
-/* mmcecon.c: console on the MMCE's USB port, started by mmcehd_init() */
+/* mmcecon.c: console on the MMCE's USB port, started by vhdd_init() */
 extern int mmcecon_wanted(int root_on_mmce);
 extern int mmcecon_init(int root_on_mmce, int (*load_mmceman)(void));
 extern void mmcecon_sync(void);

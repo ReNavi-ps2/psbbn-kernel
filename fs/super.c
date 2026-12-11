@@ -1035,7 +1035,7 @@ retry:
 		printk ("Please append a correct \"root=\" boot option\n");
 		printk ("Kernel command line: %s\n", saved_command_line);
 #ifdef CONFIG_PS2_MMCEFS
-		{ extern void mmcehd_root_report(void); mmcehd_root_report(); }
+		{ extern void vhdd_root_report(void); vhdd_root_report(); }
 #endif
 		panic("VFS: Unable to mount root fs on %s",
 			kdevname(ROOT_DEV));

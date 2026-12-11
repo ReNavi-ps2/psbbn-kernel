@@ -12,7 +12,7 @@
  *  only fills the ring; the thread empties it.  Messages printed right
  *  before a hang or panic may stay in the ring.
  *
- *  On by default when the root comes from the MMCE image (mmcehd), off
+ *  On by default when the root comes from the MMCE image (vhdd), off
  *  otherwise; "mmcecon" or "mmcecon=<slot>" turns it on (loading the IOP
  *  modules if needed), "nommcecon" off.  Nothing is sent to firmware that
  *  does not report the command in its PING capabilities.
@@ -446,7 +446,7 @@ static int __init mmcecon_caps(const char *dev)
 }
 
 /*
- * Called by mmcehd_init() once fileXio serves.  @root_on_mmce: the root
+ * Called by vhdd_init() once fileXio serves.  @root_on_mmce: the root
  * is the MMCE image (console on unless "nommcecon"); @load_mmceman starts
  * mmceman.irx when there is no "mmceN:" device yet.
  */

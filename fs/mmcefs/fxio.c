@@ -28,6 +28,7 @@
 enum {
 	FILEXIO_DOPEN = 1, FILEXIO_DREAD, FILEXIO_DCLOSE,
 	FILEXIO_OPEN = 9, FILEXIO_CLOSE, FILEXIO_READ, FILEXIO_WRITE,
+	FILEXIO_LSEEK,
 	FILEXIO_RMDIR = 15, FILEXIO_GETSTAT,
 	FILEXIO_RENAME = 21,
 	FILEXIO_DEVCTL = 24,
@@ -151,7 +152,7 @@ static int fx_order;
 #define fx_statbuf	(fx->stat)
 #define fx_direntbuf	(fx->dirent)
 
-/* Safe to call twice: mmcehd needs the buffers before init_mmcefs() */
+/* Safe to call twice: vhdd needs the buffers before init_mmcefs() */
 int fx_init(void)
 {
 	if (fx)
@@ -352,6 +353,20 @@ int fx_write(int fd, const void *buf, int size)
 	p->unaligned_len = 0;	/* fx_iobuf is 64-byte aligned */
 	rv = fx_call(FILEXIO_WRITE, sizeof(*p), 4);
 	return rv ? rv : fx_errno((int)fx_rbuf[0]);
+}
+
+/* 32-bit lseek: the new position, truncated to 32 bits (errors look the same) */
+u32 fx_lseek(int fd, int offset, int whence)
+{
+	struct fx_lseek_pkt { int fd; u32 offset; int whence; } *p =
+		(struct fx_lseek_pkt *)fx_sbuf;
+
+	p->fd = fd;
+	p->offset = (u32)offset;
+	p->whence = whence;
+	if (fx_call(FILEXIO_LSEEK, sizeof(*p), 4))
+		return 0xffffffff;
+	return fx_rbuf[0];
 }
 
 loff_t fx_lseek64(int fd, loff_t offset, int whence)

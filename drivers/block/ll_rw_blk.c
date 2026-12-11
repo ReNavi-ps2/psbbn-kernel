@@ -1205,7 +1205,7 @@ int __init blk_dev_init(void)
 #endif
 #ifdef CONFIG_PS2_MMCEFS
 	/* a disk image on the MMCE takes major 3 before the IDE driver */
-	{ extern int mmcehd_init(void); mmcehd_init(); }
+	{ extern int vhdd_init(void); vhdd_init(); }
 #endif
 #if defined(CONFIG_IDE) && defined(CONFIG_BLK_DEV_IDE)
 	ide_init();		/* this MUST precede hd_init */

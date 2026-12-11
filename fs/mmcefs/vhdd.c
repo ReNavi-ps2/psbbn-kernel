@@ -1,20 +1,23 @@
 /*
- *  linux/fs/mmcefs/mmcehd.c
+ *  linux/fs/mmcefs/vhdd.c
  *
- *  A disk image on the SD card of an MMCE (SD2PSX, MemCard PRO2) as the
- *  PS2 hard disk: block major 3, so the image becomes /dev/hda and its APA
- *  partitions /dev/hdaN, exactly as on the internal HDD.  Everything above
- *  the block layer (APA parsing, ps2fs, ext2/ext3, swap, pfsd, bn) is
- *  unchanged.
+ *  Virtual HDD: a disk image file as the PS2 hard disk, on the SD card of
+ *  an MMCE (SD2PSX, MemCard PRO2) or on a USB drive (any IOP file device
+ *  reached through fileXio; UDPFS can follow).  Block major 3, so the image
+ *  becomes /dev/hda and its APA partitions /dev/hdaN, exactly as on the
+ *  internal HDD.  Everything above the block layer (APA parsing, ps2fs,
+ *  ext2/ext3, swap, pfsd, bn) is unchanged.  Named mmcehd until 2026-12-11;
+ *  /proc/mmcehd stays as an alias of /proc/vhdd.
  *
- *  Only with the boot parameter "mmce" (or "mmce=<IOP path>"); without it
- *  the kernel uses the internal HDD as before.  The image is a plain file
- *  (default mmce0:/PSBBN/psbbn.img, then mmce1:) reached through fileXio
- *  (fxio.c) and mmceman, the same path as mmcefs, so /mnt/mmce keeps
- *  working next to it.  The IOP modules are built into the kernel, since
- *  /lib/modules lies inside the image.
+ *  Only with root=/dev/mmce, root=/dev/usb or the boot parameter "mmce"
+ *  ("mmce=<IOP path>"); without them the kernel uses the internal HDD as
+ *  before.  The image is a plain file (default mmce0:/PSBBN/psbbn.img, then
+ *  mmce1:; usb0: for root=/dev/usb) reached through fileXio (fxio.c), the
+ *  same path as mmcefs, so /mnt/mmce keeps working next to it.  The IOP
+ *  modules are built into the kernel, since /lib/modules lies inside the
+ *  image.
  *
- *  blk_dev_init() calls mmcehd_init() right before ide_init(): the request
+ *  blk_dev_init() calls vhdd_init() right before ide_init(): the request
  *  cache exists by then, and if the image is usable major 3 is taken first
  *  and ps2ide.c puts the internal disk on ide1 instead (/dev/hdc, major
  *  22), so it can still be read, copied to or tested with the image as
@@ -57,37 +60,39 @@
 #include "irx_blobs.h"	/* irx_iomanx[], irx_filexio[], irx_mmceman[] */
 
 #define MAJOR_NR	IDE0_MAJOR	/* /dev/hda */
-#define MMCEHD_SHIFT	6
-#define MMCEHD_MINORS	(1 << MMCEHD_SHIFT)
-#define MMCEHD_MAX_SECT	64	/* sectors per request (32 KiB) */
-#define MMCEHD_SEEK_SET	0
-#define MMCEHD_SEEK_END	2
+#define VHDD_SHIFT	6
+#define VHDD_MINORS	(1 << VHDD_SHIFT)
+#define VHDD_MAX_SECT	64	/* sectors per request (32 KiB) */
+#define VHDD_SEEK_SET	0
+#define VHDD_SEEK_CUR	1
+#define VHDD_SEEK_END	2
 #define APA_MAGIC	0x00415041	/* "APA\0" */
 #define APA_MAX_PARTS	256
 
-static int mmcehd_wanted;
-int mmcehd_registered;			/* ps2ide.c: HDD goes to ide1 */
-int mmcehd_usb_active;			/* usb-ohci-ps2.c: USB owned by IOP */
-static int mmcehd_usb_wanted;
-static char mmcehd_param[128];
-static char mmcehd_path[128];
+static int vhdd_wanted;
+int vhdd_registered;			/* ps2ide.c: HDD goes to ide1 */
+int vhdd_usb_active;			/* usb-ohci-ps2.c: USB owned by IOP */
+static int vhdd_usb_wanted;
+static char vhdd_param[128];
+static char vhdd_path[128];
 
-static int mmcehd_fd = -1;
-static loff_t mmcehd_pos = -1;		/* current file offset on IOP, or -1 */
-static unsigned long mmcehd_capacity;	/* sectors */
-static u8 *mmcehd_stage;		/* FX_IOBUF bytes */
+static int vhdd_fd = -1;
+static loff_t vhdd_pos = -1;		/* current file offset on IOP, or -1 */
+static unsigned long vhdd_capacity;	/* sectors */
+static unsigned long vhdd_apa_end;	/* end of the last APA partition */
+static u8 *vhdd_stage;		/* FX_IOBUF bytes */
 
-static struct hd_struct mmcehd_part[MMCEHD_MINORS];
-static int mmcehd_sizes[MMCEHD_MINORS];
-static int mmcehd_blksizes[MMCEHD_MINORS];
-static int mmcehd_hardsect[MMCEHD_MINORS];
-static int mmcehd_maxsect[MMCEHD_MINORS];
-static int mmcehd_usage[MMCEHD_MINORS];
-static DECLARE_MUTEX(mmcehd_part_sem);
-static DECLARE_MUTEX(mmcehd_reval_sem);
-static struct gendisk mmcehd_gendisk;
+static struct hd_struct vhdd_part[VHDD_MINORS];
+static int vhdd_sizes[VHDD_MINORS];
+static int vhdd_blksizes[VHDD_MINORS];
+static int vhdd_hardsect[VHDD_MINORS];
+static int vhdd_maxsect[VHDD_MINORS];
+static int vhdd_usage[VHDD_MINORS];
+static DECLARE_MUTEX(vhdd_part_sem);
+static DECLARE_MUTEX(vhdd_reval_sem);
+static struct gendisk vhdd_gendisk;
 
-static DECLARE_WAIT_QUEUE_HEAD(mmcehd_wait);
+static DECLARE_WAIT_QUEUE_HEAD(vhdd_wait);
 
 static unsigned long st_reads, st_writes, st_rsect, st_wsect, st_errors;
 static unsigned long st_retries, st_seeks;
@@ -95,37 +100,37 @@ static unsigned long st_busy;		/* jiffies spent in transfers */
 static int st_unknown_ioctls;
 
 /*
- * The last mmcehd messages, repeated by mmcehd_root_report() when the root
+ * The last vhdd messages, repeated by vhdd_root_report() when the root
  * cannot be mounted: on the boot screen the reason has scrolled away by then.
  */
-#define MMCEHD_LOG_LINES 4
-static char mmcehd_last[MMCEHD_LOG_LINES][100];
-static int mmcehd_last_n;
+#define VHDD_LOG_LINES 4
+static char vhdd_last[VHDD_LOG_LINES][100];
+static int vhdd_last_n;
 
-static void mmcehd_log(const char *fmt, ...)
+static void vhdd_log(const char *fmt, ...)
 {
-	char *b = mmcehd_last[mmcehd_last_n++ % MMCEHD_LOG_LINES];
+	char *b = vhdd_last[vhdd_last_n++ % VHDD_LOG_LINES];
 	va_list ap;
 
 	va_start(ap, fmt);
-	vsnprintf(b, sizeof(mmcehd_last[0]), fmt, ap);
+	vsnprintf(b, sizeof(vhdd_last[0]), fmt, ap);
 	va_end(ap);
 	printk("%s", b);
 }
 
 /* Called by mount_root() just before the "Unable to mount root fs" panic */
-void mmcehd_root_report(void)
+void vhdd_root_report(void)
 {
-	int i, n = mmcehd_last_n;
+	int i, n = vhdd_last_n;
 	char *b;
 
-	if (!mmcehd_wanted) {
-		printk("mmcehd: not asked for (root=/dev/mmce, root=/dev/usb "
+	if (!vhdd_wanted) {
+		printk("vhdd: not asked for (root=/dev/mmce, root=/dev/usb "
 		       "or mmce[=path]), root is the internal HDD\n");
 		return;
 	}
-	for (i = n > MMCEHD_LOG_LINES ? n - MMCEHD_LOG_LINES : 0; i < n; i++) {
-		b = mmcehd_last[i % MMCEHD_LOG_LINES];
+	for (i = n > VHDD_LOG_LINES ? n - VHDD_LOG_LINES : 0; i < n; i++) {
+		b = vhdd_last[i % VHDD_LOG_LINES];
 		if (b[0] == '<' && b[1] && b[2] == '>')
 			b += 3;		/* drop the log level */
 		printk("%s", b);
@@ -135,38 +140,38 @@ void mmcehd_root_report(void)
 /*
  * "mmce" uses the default image paths, "mmce=<path>" one IOP path such as
  * mmce1:/PSBBN/psbbn.img.  From Sony's boot loader use its --root/-rt
- * argument "/dev/mmce" instead (see mmcehd_root_wanted()).
+ * argument "/dev/mmce" instead (see vhdd_root_wanted()).
  */
-static int __init mmcehd_setup(char *s)
+static int __init vhdd_setup(char *s)
 {
 	if (*s == '=') {
-		strncpy(mmcehd_param, s + 1, sizeof(mmcehd_param) - 1);
-		mmcehd_wanted = 1;
+		strncpy(vhdd_param, s + 1, sizeof(vhdd_param) - 1);
+		vhdd_wanted = 1;
 		return 1;
 	}
 	if (*s == 0) {
-		mmcehd_wanted = 1;
+		vhdd_wanted = 1;
 		return 1;
 	}
 	return 0;		/* "mmcefoo": not ours */
 }
-__setup("mmce", mmcehd_setup);
+__setup("mmce", vhdd_setup);
 
 /* --- IOP side ------------------------------------------------------ */
 
-static int __init mmcehd_load_irx(const char *name, const u8 *image,
+static int __init vhdd_load_irx(const char *name, const u8 *image,
 				  int size)
 {
 	int rv, modres = -1;
 
 	rv = ps2_load_module_buffer(image, size, NULL, 0, &modres);
 	if (rv < 0)
-		mmcehd_log(KERN_ERR "mmcehd: loading %s failed (%d)\n", name, rv);
+		vhdd_log(KERN_ERR "vhdd: loading %s failed (%d)\n", name, rv);
 	else if (modres == 1)
-		mmcehd_log(KERN_WARNING "mmcehd: %s did not stay resident\n",
+		vhdd_log(KERN_WARNING "vhdd: %s did not stay resident\n",
 		       name);
 	else
-		mmcehd_log(KERN_INFO "mmcehd: loaded built-in %s (IOP module "
+		vhdd_log(KERN_INFO "vhdd: loaded built-in %s (IOP module "
 		       "%d)\n", name, rv);
 	return rv < 0 ? rv : 0;
 }
@@ -174,50 +179,50 @@ static int __init mmcehd_load_irx(const char *name, const u8 *image,
 /* Bind fileXio, loading iomanX and fileXio if it is not serving yet */
 static int mmceman_loaded;
 
-static int __init mmcehd_load_mmceman(void)
+static int __init vhdd_load_mmceman(void)
 {
 	if (mmceman_loaded)
 		return 0;
 	mmceman_loaded = 1;
-	return mmcehd_load_irx("mmceman.irx", irx_mmceman,
+	return vhdd_load_irx("mmceman.irx", irx_mmceman,
 			       sizeof(irx_mmceman));
 }
 
 static int usb_loaded;
 
-static int __init mmcehd_load_usb(void)
+static int __init vhdd_load_usb(void)
 {
 	int rv, modres = -1;
 
 	if (usb_loaded)
 		return 0;
 	usb_loaded = 1;
-	rv = mmcehd_load_irx("bdm.irx", irx_bdm, sizeof(irx_bdm));
+	rv = vhdd_load_irx("bdm.irx", irx_bdm, sizeof(irx_bdm));
 	if (rv < 0)
 		return rv;
-	rv = mmcehd_load_irx("bdmfs_fatfs.irx", irx_bdmfs_fatfs,
+	rv = vhdd_load_irx("bdmfs_fatfs.irx", irx_bdmfs_fatfs,
 			     sizeof(irx_bdmfs_fatfs));
 	if (rv < 0)
 		return rv;
 	/* Release INT_USB from Sony IOPRP SBUS relay before usbd claims it */
 	ps2_load_module_buffer(irx_usb_unclaim, sizeof(irx_usb_unclaim),
 			       NULL, 0, &modres);
-	mmcehd_usb_active = 1;
+	vhdd_usb_active = 1;
 	modres = -1;
 	rv = ps2_load_module_buffer(irx_usbd_mini, sizeof(irx_usbd_mini),
 				    NULL, 0, &modres);
 	if (rv < 0 || modres == 1) {
-		mmcehd_log(KERN_ERR "mmcehd: loading usbd_mini.irx failed (%d, %d)\n",
+		vhdd_log(KERN_ERR "vhdd: loading usbd_mini.irx failed (%d, %d)\n",
 		       rv, modres);
 		return rv < 0 ? rv : -ENODEV;
 	}
-	mmcehd_log(KERN_INFO "mmcehd: loaded built-in usbd_mini.irx (IOP module %d)\n",
+	vhdd_log(KERN_INFO "vhdd: loaded built-in usbd_mini.irx (IOP module %d)\n",
 	       rv);
-	return mmcehd_load_irx("usbmass_bd_mini.irx", irx_usbmass_bd_mini,
+	return vhdd_load_irx("usbmass_bd_mini.irx", irx_usbmass_bd_mini,
 			       sizeof(irx_usbmass_bd_mini));
 }
 
-static int __init mmcehd_prepare_fileio(void)
+static int __init vhdd_prepare_fileio(void)
 {
 	int rv;
 
@@ -225,20 +230,20 @@ static int __init mmcehd_prepare_fileio(void)
 	rv = fx_bind();
 	fx_unlock();
 	if (rv == -ENODEV) {
-		mmcehd_load_irx("iomanX.irx", irx_iomanx, sizeof(irx_iomanx));
-		mmcehd_load_irx("fileXio.irx", irx_filexio,
+		vhdd_load_irx("iomanX.irx", irx_iomanx, sizeof(irx_iomanx));
+		vhdd_load_irx("fileXio.irx", irx_filexio,
 				sizeof(irx_filexio));
 		fx_lock();
 		rv = fx_bind();
 		fx_unlock();
 	}
 	if (rv)
-		mmcehd_log(KERN_ERR "mmcehd: fileXio RPC service not available "
+		vhdd_log(KERN_ERR "vhdd: fileXio RPC service not available "
 		       "(%d)\n", rv);
 	return rv;
 }
 
-static int __init mmcehd_open(const char *path)
+static int __init vhdd_open(const char *path)
 {
 	int fd;
 
@@ -253,40 +258,76 @@ static int __init mmcehd_open(const char *path)
  * MMCE lseek64 within mmceman's 1 s timeout or the call returns -1: a long
  * seek in a big image can miss it once (MemCard PRO2, 2026-12-11).
  */
-static loff_t mmcehd_seek(int fd, loff_t pos, int whence)
+static int vhdd_seek32;	/* the card has no 64-bit lseek (MemCard PRO2) */
+
+/*
+ * SEEK_SET through the 32-bit lseek: SEEK_SET up to 2 GiB, then SEEK_CUR
+ * steps.  The card keeps a 64-bit position, the reply only has its low
+ * 32 bits; vhdd_check_apa() reads headers all over the image and checks
+ * their own sector numbers, so a card that wraps at 4 GiB is caught there,
+ * before anything is written.
+ */
+static loff_t vhdd_seek_emul(int fd, loff_t pos)
+{
+	loff_t left = pos;
+	int step = left > 0x7fffffff ? 0x7fffffff : (int)left;
+	u32 r = fx_lseek(fd, step, VHDD_SEEK_SET);
+
+	left -= step;
+	while (left > 0) {
+		step = left > 0x7fffffff ? 0x7fffffff : (int)left;
+		r = fx_lseek(fd, step, VHDD_SEEK_CUR);
+		left -= step;
+	}
+	if (r != (u32)pos) {
+		vhdd_log(KERN_ERR "vhdd: lseek(%Ld) gave %08x\n",
+			   (long long)pos, r);
+		return -1;
+	}
+	return pos;
+}
+
+static loff_t vhdd_seek(int fd, loff_t pos, int whence)
 {
 	loff_t r = -1;
 	int i;
 
+	if (vhdd_seek32 && whence == VHDD_SEEK_SET)
+		return vhdd_seek_emul(fd, pos);
 	for (i = 0; i < 3; i++) {
 		r = fx_lseek64(fd, pos, whence);
-		if (r >= 0 && (whence != MMCEHD_SEEK_SET || r == pos))
+		if (r >= 0 && (whence != VHDD_SEEK_SET || r == pos))
 			return r;
 	}
-	mmcehd_log(KERN_ERR "mmcehd: lseek64(%Ld, %d) failed: %Ld\n",
+	vhdd_log(KERN_ERR "vhdd: lseek64(%Ld, %d) failed: %Ld\n",
 		   (long long)pos, whence, (long long)r);
+	if (whence == VHDD_SEEK_SET && !vhdd_seek32) {
+		vhdd_seek32 = 1;
+		vhdd_log(KERN_INFO "vhdd: using the 32-bit lseek\n");
+		return vhdd_seek_emul(fd, pos);
+	}
 	return -1;
 }
 
 /* Read @count sectors at @lba into @buf; called with fx_lock() held */
-static int mmcehd_read_locked(unsigned long lba, void *buf, int count)
+static int vhdd_read_locked(unsigned long lba, void *buf, int count)
 {
 	loff_t pos = (loff_t)lba << 9;
 	int done = 0, n, want = count << 9;
 
-	if (mmcehd_seek(mmcehd_fd, pos, MMCEHD_SEEK_SET) != pos) {
-		mmcehd_pos = -1;
+	if (vhdd_seek(vhdd_fd, pos, VHDD_SEEK_SET) != pos) {
+		vhdd_pos = -1;
 		return -EIO;
 	}
 	while (done < want) {
-		n = fx_read(mmcehd_fd, (u8 *)buf + done, want - done);
+		n = fx_read(vhdd_fd, (u8 *)buf + done, want - done);
 		if (n <= 0) {
-			mmcehd_pos = -1;
+			vhdd_pos = -1;
 			return n < 0 ? n : -EIO;
 		}
 		done += n;
 	}
-	mmcehd_pos = pos + done;
+	vhdd_pos = pos + done;
 	return 0;
 }
 
@@ -295,19 +336,19 @@ static int mmcehd_read_locked(unsigned long lba, void *buf, int count)
  * Reading every header also proves that 64-bit seeks reach the end of a
  * large image.
  */
-static int __init mmcehd_check_apa(void)
+static int __init vhdd_check_apa(void)
 {
-	u32 *h = (u32 *)mmcehd_stage;
+	u32 *h = (u32 *)vhdd_stage;
 	unsigned long lba = 0;
 	u32 sum;
 	int i, n, rv;
 
 	for (n = 0; n < APA_MAX_PARTS; n++) {
 		fx_lock();
-		rv = mmcehd_read_locked(lba, h, 2);
+		rv = vhdd_read_locked(lba, h, 2);
 		fx_unlock();
 		if (rv) {
-			mmcehd_log(KERN_ERR "mmcehd: cannot read the APA header "
+			vhdd_log(KERN_ERR "vhdd: cannot read the APA header "
 			       "at sector %lu (%d)\n", lba, rv);
 			return -EIO;
 		}
@@ -315,31 +356,33 @@ static int __init mmcehd_check_apa(void)
 			sum += le32_to_cpu(h[i]);
 		if (le32_to_cpu(h[1]) != APA_MAGIC ||
 		    le32_to_cpu(h[0]) != sum) {
-			mmcehd_log(KERN_ERR "mmcehd: no valid APA header at sector "
+			vhdd_log(KERN_ERR "vhdd: no valid APA header at sector "
 			       "%lu\n", lba);
 			return -EINVAL;
 		}
 		if (le32_to_cpu(h[16]) != lba || !le32_to_cpu(h[17]) ||
-		    le32_to_cpu(h[17]) > mmcehd_capacity - lba) {
-			mmcehd_log(KERN_ERR "mmcehd: APA partition at sector %lu "
+		    le32_to_cpu(h[17]) > vhdd_capacity - lba) {
+			vhdd_log(KERN_ERR "vhdd: APA partition at sector %lu "
 			       "does not fit the image\n", lba);
 			return -EINVAL;
 		}
+		if (lba + le32_to_cpu(h[17]) > vhdd_apa_end)
+			vhdd_apa_end = lba + le32_to_cpu(h[17]);
 		lba = le32_to_cpu(h[2]);	/* next */
 		if (lba == 0)
 			return n + 1;
-		if (lba >= mmcehd_capacity) {
-			mmcehd_log(KERN_ERR "mmcehd: APA chain leaves the image "
+		if (lba >= vhdd_capacity) {
+			vhdd_log(KERN_ERR "vhdd: APA chain leaves the image "
 			       "(sector %lu)\n", lba);
 			return -EINVAL;
 		}
 	}
-	mmcehd_log(KERN_ERR "mmcehd: APA chain does not end\n");
+	vhdd_log(KERN_ERR "vhdd: APA chain does not end\n");
 	return -EINVAL;
 }
 
-/* Find, open and check the image; leaves it open in mmcehd_fd */
-static int __init mmcehd_find_image(void)
+/* Find, open and check the image; leaves it open in vhdd_fd */
+static int __init vhdd_find_image(void)
 {
 	static const char *defaults[] = {
 		"mmce0:/PSBBN/psbbn.img", "mmce1:/PSBBN/psbbn.img", NULL
@@ -348,114 +391,127 @@ static int __init mmcehd_find_image(void)
 	const char **paths = defaults;
 	char norm[128];
 	loff_t size;
-	int i, tries, fd = -ENOENT, parts;
+	int i, tries, fd = -ENOENT, parts, rv, apa_size = 0;
 
-	if (mmcehd_param[0]) {
-		one[0] = mmcehd_param;
+	if (vhdd_param[0]) {
+		one[0] = vhdd_param;
 		one[1] = NULL;
 		paths = one;
 	}
-	if (mmcehd_usb_wanted ||
-	    (mmcehd_param[0] &&
-	     (strncmp(mmcehd_param, "mass", 4) == 0 ||
-	      strncmp(mmcehd_param, "usb", 3) == 0))) {
-		if (!mmcehd_param[0]) {
+	if (vhdd_usb_wanted ||
+	    (vhdd_param[0] &&
+	     (strncmp(vhdd_param, "mass", 4) == 0 ||
+	      strncmp(vhdd_param, "usb", 3) == 0))) {
+		if (!vhdd_param[0]) {
 			strcpy(norm, "mass0:/PSBBN/psbbn.img");
-		} else if (strncmp(mmcehd_param, "usb:", 4) == 0) {
+		} else if (strncmp(vhdd_param, "usb:", 4) == 0) {
 			strcpy(norm, "mass0:");
-			strncpy(norm + 6, mmcehd_param + 4, sizeof(norm) - 7);
+			strncpy(norm + 6, vhdd_param + 4, sizeof(norm) - 7);
 			norm[sizeof(norm) - 1] = 0;
-		} else if (strncmp(mmcehd_param, "usb", 3) == 0 &&
-			   mmcehd_param[3] >= '0' && mmcehd_param[3] <= '9' &&
-			   mmcehd_param[4] == ':') {
+		} else if (strncmp(vhdd_param, "usb", 3) == 0 &&
+			   vhdd_param[3] >= '0' && vhdd_param[3] <= '9' &&
+			   vhdd_param[4] == ':') {
 			strcpy(norm, "mass");
-			strncpy(norm + 4, mmcehd_param + 3, sizeof(norm) - 5);
+			strncpy(norm + 4, vhdd_param + 3, sizeof(norm) - 5);
 			norm[sizeof(norm) - 1] = 0;
 		} else {
-			strncpy(norm, mmcehd_param, sizeof(norm) - 1);
+			strncpy(norm, vhdd_param, sizeof(norm) - 1);
 			norm[sizeof(norm) - 1] = 0;
 		}
 
-		if (mmcehd_load_usb() == 0) {
+		if (vhdd_load_usb() == 0) {
 			for (tries = 0; tries < 8; tries++) {
-				fd = mmcehd_open(norm);
+				fd = vhdd_open(norm);
 				if (fd >= 0) {
-					strcpy(mmcehd_path, norm);
+					strcpy(vhdd_path, norm);
 					break;
 				}
 				current->state = TASK_INTERRUPTIBLE;
 				schedule_timeout(HZ);
 			}
 			if (fd < 0)
-				mmcehd_log(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
+				vhdd_log(KERN_INFO "vhdd: %s: cannot open (%d)\n",
 				       norm, fd);
 		}
 	} else {
 		for (i = 0; paths[i]; i++) {
-			fd = mmcehd_open(paths[i]);
+			fd = vhdd_open(paths[i]);
 			if (fd == -ENODEV && !mmceman_loaded) {
 				/* no mmceN: device yet */
-				mmcehd_load_mmceman();
-				fd = mmcehd_open(paths[i]);
+				vhdd_load_mmceman();
+				fd = vhdd_open(paths[i]);
 			}
 			if (fd >= 0) {
-				strcpy(mmcehd_path, paths[i]);
+				strcpy(vhdd_path, paths[i]);
 				break;
 			}
-			mmcehd_log(KERN_INFO "mmcehd: %s: cannot open (%d)\n",
+			vhdd_log(KERN_INFO "vhdd: %s: cannot open (%d)\n",
 			       paths[i], fd);
 		}
 	}
 	if (fd < 0)
 		return fd;
-	mmcehd_fd = fd;
+	vhdd_fd = fd;
 
 	fx_lock();
-	size = mmcehd_seek(fd, 0, MMCEHD_SEEK_END);
+	size = vhdd_seek(fd, 0, VHDD_SEEK_END);
 	if (size < 0) {
 		/* the size from the directory entry instead */
 		struct fx_stat st;
 
-		if (fx_getstat(mmcehd_path, &st) == 0) {
+		vhdd_seek32 = 1;
+		rv = fx_getstat(vhdd_path, &st);
+		if (rv == 0) {
 			size = ((loff_t)st.hisize << 32) | st.size;
-			mmcehd_log(KERN_INFO "mmcehd: size from getstat: "
+			vhdd_log(KERN_INFO "vhdd: size from getstat: "
 				   "%Ld\n", (long long)size);
+		} else {
+			/* the APA chain gives the size (vhdd_check_apa) */
+			vhdd_log(KERN_INFO "vhdd: getstat failed (%d), "
+				   "32-bit size %08x; size from the APA chain\n",
+				   rv, fx_lseek(fd, 0, VHDD_SEEK_END));
+			size = 0;
 		}
 	}
-	mmcehd_pos = -1;
+	vhdd_pos = -1;
 	fx_unlock();
-	if (size < 0 || size < 4 * 1024 * 1024) {
-		mmcehd_log(KERN_ERR "mmcehd: %s: bad size %Ld\n", mmcehd_path,
+	if (size == 0 && vhdd_seek32) {
+		size = 0xffffffffULL << 9;	/* until the chain is read */
+		apa_size = 1;
+	} else if (size < 0 || size < 4 * 1024 * 1024) {
+		vhdd_log(KERN_ERR "vhdd: %s: bad size %Ld\n", vhdd_path,
 		       (long long)size);
 		goto bad;
 	}
 	if ((size >> 9) > 0xffffffffULL) {
-		mmcehd_log(KERN_WARNING "mmcehd: using the first 2 TiB of %s\n",
-		       mmcehd_path);
+		vhdd_log(KERN_WARNING "vhdd: using the first 2 TiB of %s\n",
+		       vhdd_path);
 		size = 0xffffffffULL << 9;
 	}
-	mmcehd_capacity = (unsigned long)(size >> 9);
-	parts = mmcehd_check_apa();
+	vhdd_capacity = (unsigned long)(size >> 9);
+	parts = vhdd_check_apa();
 	if (parts < 0)
 		goto bad;
-	mmcehd_log(KERN_INFO "mmcehd: %s: %lu sectors (%lu MiB), %d APA "
-	       "headers\n", mmcehd_path, mmcehd_capacity,
-	       mmcehd_capacity >> 11, parts);
+	if (apa_size)
+		vhdd_capacity = vhdd_apa_end;
+	vhdd_log(KERN_INFO "vhdd: %s: %lu sectors (%lu MiB), %d APA "
+	       "headers\n", vhdd_path, vhdd_capacity,
+	       vhdd_capacity >> 11, parts);
 	return 0;
 bad:
-	mmcehd_usb_active = 0;
+	vhdd_usb_active = 0;
 	fx_lock();
 	fx_close(fd);
 	fx_unlock();
-	mmcehd_fd = -1;
-	mmcehd_pos = -1;
+	vhdd_fd = -1;
+	vhdd_pos = -1;
 	return -EINVAL;
 }
 
 /* --- requests -------------------------------------------------------- */
 
 /* Copy @n bytes between the stage and the buffer heads at (*bhp, *offp) */
-static void mmcehd_copy(struct buffer_head **bhp, unsigned int *offp,
+static void vhdd_copy(struct buffer_head **bhp, unsigned int *offp,
 			u8 *stage, unsigned int n, int to_stage)
 {
 	struct buffer_head *bh = *bhp;
@@ -481,7 +537,7 @@ static void mmcehd_copy(struct buffer_head **bhp, unsigned int *offp,
 	*offp = off;
 }
 
-static int mmcehd_transfer_once(struct request *req)
+static int vhdd_transfer_once(struct request *req)
 {
 	struct buffer_head *bh = req->bh;
 	unsigned int off = 0, n;
@@ -489,46 +545,46 @@ static int mmcehd_transfer_once(struct request *req)
 	loff_t pos = (loff_t)req->sector << 9;
 	int write = req->cmd == WRITE, rv = 0, done;
 
-	if (req->sector + req->nr_sectors > mmcehd_capacity ||
+	if (req->sector + req->nr_sectors > vhdd_capacity ||
 	    req->sector + req->nr_sectors < req->sector)
 		return -EIO;
 	fx_lock();
-	if (mmcehd_fd < 0) {
+	if (vhdd_fd < 0) {
 		rv = -EIO;
 		goto out;
 	}
-	if (pos != mmcehd_pos) {
-		if (mmcehd_seek(mmcehd_fd, pos, MMCEHD_SEEK_SET) != pos) {
-			mmcehd_pos = -1;
+	if (pos != vhdd_pos) {
+		if (vhdd_seek(vhdd_fd, pos, VHDD_SEEK_SET) != pos) {
+			vhdd_pos = -1;
 			rv = -EIO;
 			goto out;
 		}
-		mmcehd_pos = pos;
+		vhdd_pos = pos;
 		st_seeks++;
 	}
 	while (left) {
 		n = left > FX_IOBUF ? FX_IOBUF : left;
 		if (write) {
-			mmcehd_copy(&bh, &off, mmcehd_stage, n, 1);
-			rv = fx_write(mmcehd_fd, mmcehd_stage, n);
+			vhdd_copy(&bh, &off, vhdd_stage, n, 1);
+			rv = fx_write(vhdd_fd, vhdd_stage, n);
 			if (rv != n) {
-				mmcehd_pos = -1;
+				vhdd_pos = -1;
 				rv = rv < 0 ? rv : -EIO;
 				goto out;
 			}
-			mmcehd_pos += n;
+			vhdd_pos += n;
 		} else {
 			for (done = 0; done < n; done += rv) {
-				rv = fx_read(mmcehd_fd, mmcehd_stage + done,
+				rv = fx_read(vhdd_fd, vhdd_stage + done,
 					     n - done);
 				if (rv <= 0) {
-					mmcehd_pos = -1;
+					vhdd_pos = -1;
 					rv = rv < 0 ? rv : -EIO;
 					goto out;
 				}
-				mmcehd_pos += rv;
+				vhdd_pos += rv;
 			}
-			mmcehd_copy(&bh, &off, mmcehd_stage, n, 0);
+			vhdd_copy(&bh, &off, vhdd_stage, n, 0);
 		}
 		left -= n;
 	}
@@ -543,19 +599,19 @@ out:
  * command, e.g. one it does not know).  One failed request used to kill
  * ext3 on the image and with it bn, so try again a few times.
  */
-#define MMCEHD_TRIES	5
+#define VHDD_TRIES	5
 
-static int mmcehd_transfer(struct request *req)
+static int vhdd_transfer(struct request *req)
 {
 	int i, rv;
 
 	for (i = 0; ; i++) {
-		rv = mmcehd_transfer_once(req);
-		if (!rv || i + 1 >= MMCEHD_TRIES)
+		rv = vhdd_transfer_once(req);
+		if (!rv || i + 1 >= VHDD_TRIES)
 			break;
 		st_retries++;
 		if (st_retries <= 20)
-			mmcehd_log(KERN_WARNING "mmcehd: %s of %lu sectors at %lu "
+			vhdd_log(KERN_WARNING "vhdd: %s of %lu sectors at %lu "
 			       "failed (%d), retry %d\n",
 			       req->cmd == WRITE ? "write" : "read",
 			       req->nr_sectors, req->sector, rv, i + 1);
@@ -566,12 +622,12 @@ static int mmcehd_transfer(struct request *req)
 }
 
 /* Called with io_request_lock held: the thread takes the requests */
-static void mmcehd_request(request_queue_t *q)
+static void vhdd_request(request_queue_t *q)
 {
-	wake_up(&mmcehd_wait);
+	wake_up(&vhdd_wait);
 }
 
-static int mmcehd_thread(void *unused)
+static int vhdd_thread(void *unused)
 {
 	request_queue_t *q = BLK_DEFAULT_QUEUE(MAJOR_NR);
 	struct request *req;
@@ -581,7 +637,7 @@ static int mmcehd_thread(void *unused)
 
 	daemonize();
 	exit_files(current);
-	strcpy(current->comm, "mmcehd");
+	strcpy(current->comm, "vhdd");
 	spin_lock_irq(&current->sigmask_lock);
 	sigfillset(&current->blocked);
 	flush_signals(current);
@@ -592,7 +648,7 @@ static int mmcehd_thread(void *unused)
 		spin_lock_irq(&io_request_lock);
 		while (list_empty(&q->queue_head)) {
 			spin_unlock_irq(&io_request_lock);
-			wait_event(mmcehd_wait, !list_empty(&q->queue_head));
+			wait_event(vhdd_wait, !list_empty(&q->queue_head));
 			spin_lock_irq(&io_request_lock);
 		}
 		req = blkdev_entry_next_request(&q->queue_head);
@@ -600,7 +656,7 @@ static int mmcehd_thread(void *unused)
 		spin_unlock_irq(&io_request_lock);
 
 		t = jiffies;
-		rv = mmcehd_transfer(req);
+		rv = vhdd_transfer(req);
 		st_busy += jiffies - t;
 		if (req->cmd == WRITE) {
 			st_writes++;
@@ -612,7 +668,7 @@ static int mmcehd_thread(void *unused)
 		if (rv) {
 			st_errors++;
 			if (st_errors <= 20)
-				mmcehd_log(KERN_ERR "mmcehd: %s of %lu sectors at "
+				vhdd_log(KERN_ERR "vhdd: %s of %lu sectors at "
 				       "%lu failed (%d)\n",
 				       req->cmd == WRITE ? "write" : "read",
 				       req->nr_sectors, req->sector, rv);
@@ -631,24 +687,24 @@ static int mmcehd_thread(void *unused)
 
 /* --- block device ---------------------------------------------------- */
 
-static int mmcehd_bdopen(struct inode *inode, struct file *file)
+static int vhdd_bdopen(struct inode *inode, struct file *file)
 {
 	int minor = MINOR(inode->i_rdev);
 
-	if (minor >= MMCEHD_MINORS)
+	if (minor >= VHDD_MINORS)
 		return -ENXIO;
-	if (minor && !mmcehd_part[minor].nr_sects)
+	if (minor && !vhdd_part[minor].nr_sects)
 		return -ENXIO;
-	mmcehd_usage[minor]++;
+	vhdd_usage[minor]++;
 	return 0;
 }
 
-static int mmcehd_bdrelease(struct inode *inode, struct file *file)
+static int vhdd_bdrelease(struct inode *inode, struct file *file)
 {
 	int minor = MINOR(inode->i_rdev);
 
-	if (minor < MMCEHD_MINORS && mmcehd_usage[minor] > 0)
-		mmcehd_usage[minor]--;
+	if (minor < VHDD_MINORS && vhdd_usage[minor] > 0)
+		vhdd_usage[minor]--;
 	return 0;
 }
 
@@ -658,55 +714,55 @@ static int mmcehd_bdrelease(struct inode *inode, struct file *file)
  * the unused ones are invalidated.  bn and pfsd call it after creating
  * an APA partition.
  */
-static int mmcehd_revalidate(void)
+static int vhdd_revalidate(void)
 {
-	unsigned long old_start[MMCEHD_MINORS], old_nr[MMCEHD_MINORS];
+	unsigned long old_start[VHDD_MINORS], old_nr[VHDD_MINORS];
 	int p;
 
-	if (down_trylock(&mmcehd_reval_sem))
+	if (down_trylock(&vhdd_reval_sem))
 		return -EBUSY;
-	down(&mmcehd_part_sem);
-	for (p = 1; p < MMCEHD_MINORS; p++) {
+	down(&vhdd_part_sem);
+	for (p = 1; p < VHDD_MINORS; p++) {
 		old_start[p] = old_nr[p] = 0;
-		if (mmcehd_part[p].nr_sects) {
-			if (mmcehd_usage[p]) {
-				old_start[p] = mmcehd_part[p].start_sect;
-				old_nr[p] = mmcehd_part[p].nr_sects;
+		if (vhdd_part[p].nr_sects) {
+			if (vhdd_usage[p]) {
+				old_start[p] = vhdd_part[p].start_sect;
+				old_nr[p] = vhdd_part[p].nr_sects;
 			} else
 				invalidate_device(MKDEV(MAJOR_NR, p), 1);
 		}
-		mmcehd_part[p].start_sect = 0;
-		mmcehd_part[p].nr_sects = 0;
-		mmcehd_part[p].nr_segs = 1;
-		if (mmcehd_part[p].seg)
-			kfree(mmcehd_part[p].seg);
-		mmcehd_part[p].seg = NULL;
-		mmcehd_part[p].hash_unit = 0;
-		if (mmcehd_part[p].hash)
-			kfree(mmcehd_part[p].hash);
-		mmcehd_part[p].hash = NULL;
+		vhdd_part[p].start_sect = 0;
+		vhdd_part[p].nr_sects = 0;
+		vhdd_part[p].nr_segs = 1;
+		if (vhdd_part[p].seg)
+			kfree(vhdd_part[p].seg);
+		vhdd_part[p].seg = NULL;
+		vhdd_part[p].hash_unit = 0;
+		if (vhdd_part[p].hash)
+			kfree(vhdd_part[p].hash);
+		vhdd_part[p].hash = NULL;
 	}
-	grok_partitions(&mmcehd_gendisk, 0, MMCEHD_MINORS, mmcehd_capacity);
-	up(&mmcehd_part_sem);
-	for (p = 1; p < MMCEHD_MINORS; p++)
-		if (old_nr[p] && (mmcehd_part[p].start_sect != old_start[p] ||
-				  mmcehd_part[p].nr_sects != old_nr[p]))
+	grok_partitions(&vhdd_gendisk, 0, VHDD_MINORS, vhdd_capacity);
+	up(&vhdd_part_sem);
+	for (p = 1; p < VHDD_MINORS; p++)
+		if (old_nr[p] && (vhdd_part[p].start_sect != old_start[p] ||
+				  vhdd_part[p].nr_sects != old_nr[p]))
 			printk(KERN_WARNING "hda%d: Device is in use! Data in "
 			       "the partition may be corrupt.\n", p);
-	up(&mmcehd_reval_sem);
+	up(&vhdd_reval_sem);
 	return 0;
 }
 
-static int mmcehd_ioctl(struct inode *inode, struct file *file,
+static int vhdd_ioctl(struct inode *inode, struct file *file,
 			unsigned int cmd, unsigned long arg)
 {
 	int minor = MINOR(inode->i_rdev);
 	struct hd_geometry geo;
 	unsigned long nr;
 
-	if (minor >= MMCEHD_MINORS)
+	if (minor >= VHDD_MINORS)
 		return -ENXIO;
-	nr = mmcehd_part[minor].nr_sects;
+	nr = vhdd_part[minor].nr_sects;
 	switch (cmd) {
 	case BLKGETSIZE:
 		return put_user(nr, (unsigned long *)arg);
@@ -717,14 +773,14 @@ static int mmcehd_ioctl(struct inode *inode, struct file *file,
 			return -EINVAL;
 		geo.heads = 16;
 		geo.sectors = 63;
-		geo.cylinders = mmcehd_capacity / (16 * 63);
-		geo.start = mmcehd_part[minor].start_sect;
+		geo.cylinders = vhdd_capacity / (16 * 63);
+		geo.start = vhdd_part[minor].start_sect;
 		return copy_to_user((void *)arg, &geo, sizeof(geo)) ?
 			-EFAULT : 0;
 	case BLKRRPART:
 		if (!capable(CAP_SYS_ADMIN))
 			return -EACCES;
-		return mmcehd_revalidate();
+		return vhdd_revalidate();
 	case HDIO_DRIVE_CMD:
 		/* hdparm -y/-S/-f and the like: nothing to spin down */
 		if (!capable(CAP_SYS_ADMIN) || !capable(CAP_SYS_RAWIO))
@@ -744,18 +800,18 @@ static int mmcehd_ioctl(struct inode *inode, struct file *file,
 		return blk_ioctl(inode->i_rdev, cmd, arg);
 	}
 	if (st_unknown_ioctls++ < 16)
-		mmcehd_log(KERN_INFO "mmcehd: unsupported ioctl 0x%x on hda%d "
+		vhdd_log(KERN_INFO "vhdd: unsupported ioctl 0x%x on hda%d "
 		       "from %s\n", cmd, minor, current->comm);
 	return -EINVAL;
 }
 
-static struct block_device_operations mmcehd_fops = {
-	open:		mmcehd_bdopen,
-	release:	mmcehd_bdrelease,
-	ioctl:		mmcehd_ioctl,
+static struct block_device_operations vhdd_fops = {
+	open:		vhdd_bdopen,
+	release:	vhdd_bdrelease,
+	ioctl:		vhdd_ioctl,
 };
 
-static int mmcehd_proc(char *page, char **start, off_t off, int count,
+static int vhdd_proc(char *page, char **start, off_t off, int count,
 		       int *eof, void *data)
 {
 	int len;
@@ -764,9 +820,9 @@ static int mmcehd_proc(char *page, char **start, off_t off, int count,
 		"image\t%s\nsectors\t%lu\nreads\t%lu\nread_sectors\t%lu\n"
 		"writes\t%lu\nwrite_sectors\t%lu\nseeks\t%lu\nerrors\t%lu\n"
 		"retries\t%lu\nbusy_ms\t%lu\nopen\t%s\n",
-		mmcehd_path, mmcehd_capacity, st_reads, st_rsect, st_writes,
+		vhdd_path, vhdd_capacity, st_reads, st_rsect, st_writes,
 		st_wsect, st_seeks, st_errors, st_retries, st_busy * 1000 / HZ,
-		mmcehd_fd >= 0 ? "yes" : "no (closed for reboot)");
+		vhdd_fd >= 0 ? "yes" : "no (closed for reboot)");
 	if (off >= len) {
 		*eof = 1;
 		return 0;
@@ -785,25 +841,25 @@ static int mmcehd_proc(char *page, char **start, off_t off, int count,
  * MMCE firmware writes back everything it holds for the file.  Dirty
  * buffers go first; a write after this point fails.
  */
-static int mmcehd_reboot(struct notifier_block *nb, unsigned long code,
+static int vhdd_reboot(struct notifier_block *nb, unsigned long code,
 			 void *unused)
 {
 	if (code != SYS_RESTART && code != SYS_HALT && code != SYS_POWER_OFF)
 		return NOTIFY_DONE;
 	fsync_dev(0);		/* all devices, waits for the I/O */
 	fx_lock();
-	if (mmcehd_fd >= 0) {
-		fx_close(mmcehd_fd);
-		mmcehd_fd = -1;
-		mmcehd_pos = -1;
-		mmcehd_log(KERN_INFO "mmcehd: %s closed\n", mmcehd_path);
+	if (vhdd_fd >= 0) {
+		fx_close(vhdd_fd);
+		vhdd_fd = -1;
+		vhdd_pos = -1;
+		vhdd_log(KERN_INFO "vhdd: %s closed\n", vhdd_path);
 	}
 	fx_unlock();
 	return NOTIFY_DONE;
 }
 
-static struct notifier_block mmcehd_notifier = {
-	notifier_call:	mmcehd_reboot,
+static struct notifier_block vhdd_notifier = {
+	notifier_call:	vhdd_reboot,
 };
 
 /*
@@ -813,7 +869,7 @@ static struct notifier_block mmcehd_notifier = {
  * root outside /dev/hd* is not checked at all.  The root is then
  * /dev/hda1, from the image or, without one, from the internal HDD.
  */
-static int __init mmcehd_root_wanted(void)
+static int __init vhdd_root_wanted(void)
 {
 	extern char saved_command_line[];
 	extern char root_device_name[];
@@ -830,7 +886,7 @@ static int __init mmcehd_root_wanted(void)
 	p = saved_command_line;
 	while ((p = strstr(p, "root=/dev/usb")) != NULL) {
 		if (p == saved_command_line || p[-1] == ' ') {
-			mmcehd_usb_wanted = 1;
+			vhdd_usb_wanted = 1;
 			ROOT_DEV = MKDEV(MAJOR_NR, 1);
 			strcpy(root_device_name, "hda1");
 			return 1;
@@ -841,99 +897,101 @@ static int __init mmcehd_root_wanted(void)
 }
 
 /* Called by blk_dev_init() before ide_init() */
-int __init mmcehd_init(void)
+int __init vhdd_init(void)
 {
 	request_queue_t *q;
 	int i, rv;
 
-	if (mmcehd_root_wanted())
-		mmcehd_wanted = 1;
-	if (!mmcehd_wanted) {
+	if (vhdd_root_wanted())
+		vhdd_wanted = 1;
+	if (!vhdd_wanted) {
 		/* "mmcecon" while booting from the HDD (GameStar, debugging) */
-		if (mmcecon_wanted(0) && !fx_init() && !mmcehd_prepare_fileio())
-			mmcecon_init(0, mmcehd_load_mmceman);
+		if (mmcecon_wanted(0) && !fx_init() && !vhdd_prepare_fileio())
+			mmcecon_init(0, vhdd_load_mmceman);
 		return 0;
 	}
-	mmcehd_log(KERN_INFO "mmcehd: looking for the disk image on %s\n",
-	       mmcehd_usb_wanted ? "USB" : "the MMCE");
+	vhdd_log(KERN_INFO "vhdd: looking for the disk image on %s\n",
+	       vhdd_usb_wanted ? "USB" : "the MMCE");
 	rv = fx_init();		/* normally done by init_mmcefs() */
 	if (rv)
 		return rv;
-	mmcehd_stage = kmalloc(FX_IOBUF, GFP_KERNEL);
-	if (!mmcehd_stage)
+	vhdd_stage = kmalloc(FX_IOBUF, GFP_KERNEL);
+	if (!vhdd_stage)
 		return -ENOMEM;
-	rv = mmcehd_prepare_fileio();
-	if (!rv && !mmcehd_usb_wanted)
-		mmcecon_init(1, mmcehd_load_mmceman);
-	if (rv || (rv = mmcehd_find_image())) {
-		mmcehd_log(KERN_ERR "mmcehd: no usable disk image, using the "
+	rv = vhdd_prepare_fileio();
+	if (!rv && !vhdd_usb_wanted)
+		mmcecon_init(1, vhdd_load_mmceman);
+	if (rv || (rv = vhdd_find_image())) {
+		vhdd_log(KERN_ERR "vhdd: no usable disk image, using the "
 		       "internal HDD\n");
 		goto fail;
 	}
 
-	rv = register_blkdev(MAJOR_NR, "mmcehd", &mmcehd_fops);
+	rv = register_blkdev(MAJOR_NR, "vhdd", &vhdd_fops);
 	if (rv) {
-		mmcehd_log(KERN_ERR "mmcehd: major %d is taken (%d)\n", MAJOR_NR,
+		vhdd_log(KERN_ERR "vhdd: major %d is taken (%d)\n", MAJOR_NR,
 		       rv);
 		goto fail_close;
 	}
-	for (i = 0; i < MMCEHD_MINORS; i++) {
-		mmcehd_blksizes[i] = BLOCK_SIZE;
-		mmcehd_hardsect[i] = 512;
-		mmcehd_maxsect[i] = MMCEHD_MAX_SECT;
-		mmcehd_part[i].nr_segs = 1;
+	for (i = 0; i < VHDD_MINORS; i++) {
+		vhdd_blksizes[i] = BLOCK_SIZE;
+		vhdd_hardsect[i] = 512;
+		vhdd_maxsect[i] = VHDD_MAX_SECT;
+		vhdd_part[i].nr_segs = 1;
 	}
-	blksize_size[MAJOR_NR] = mmcehd_blksizes;
-	hardsect_size[MAJOR_NR] = mmcehd_hardsect;
-	max_sectors[MAJOR_NR] = mmcehd_maxsect;
+	blksize_size[MAJOR_NR] = vhdd_blksizes;
+	hardsect_size[MAJOR_NR] = vhdd_hardsect;
+	max_sectors[MAJOR_NR] = vhdd_maxsect;
 	read_ahead[MAJOR_NR] = 64;
 	q = BLK_DEFAULT_QUEUE(MAJOR_NR);
-	blk_init_queue(q, mmcehd_request);
+	blk_init_queue(q, vhdd_request);
 	blk_queue_headactive(q, 0);
 
-	mmcehd_gendisk.major = MAJOR_NR;
-	mmcehd_gendisk.major_name = "hd";
-	mmcehd_gendisk.minor_shift = MMCEHD_SHIFT;
-	mmcehd_gendisk.max_p = MMCEHD_MINORS;
-	mmcehd_gendisk.part = mmcehd_part;
-	mmcehd_gendisk.sizes = mmcehd_sizes;
-	mmcehd_gendisk.nr_real = 1;
-	mmcehd_gendisk.fops = &mmcehd_fops;
-	mmcehd_gendisk.part_sem = &mmcehd_part_sem;
-	add_gendisk(&mmcehd_gendisk);
-	blk_dev[MAJOR_NR].gd = &mmcehd_gendisk;
+	vhdd_gendisk.major = MAJOR_NR;
+	vhdd_gendisk.major_name = "hd";
+	vhdd_gendisk.minor_shift = VHDD_SHIFT;
+	vhdd_gendisk.max_p = VHDD_MINORS;
+	vhdd_gendisk.part = vhdd_part;
+	vhdd_gendisk.sizes = vhdd_sizes;
+	vhdd_gendisk.nr_real = 1;
+	vhdd_gendisk.fops = &vhdd_fops;
+	vhdd_gendisk.part_sem = &vhdd_part_sem;
+	add_gendisk(&vhdd_gendisk);
+	blk_dev[MAJOR_NR].gd = &vhdd_gendisk;
 
-	rv = kernel_thread(mmcehd_thread, NULL, CLONE_FS | CLONE_FILES |
+	rv = kernel_thread(vhdd_thread, NULL, CLONE_FS | CLONE_FILES |
 			   CLONE_SIGHAND);
 	if (rv < 0) {
-		mmcehd_log(KERN_ERR "mmcehd: no I/O thread (%d)\n", rv);
-		del_gendisk(&mmcehd_gendisk);
+		vhdd_log(KERN_ERR "vhdd: no I/O thread (%d)\n", rv);
+		del_gendisk(&vhdd_gendisk);
 		blk_dev[MAJOR_NR].gd = NULL;
 		blk_cleanup_queue(q);
 		blksize_size[MAJOR_NR] = NULL;
 		hardsect_size[MAJOR_NR] = NULL;
 		max_sectors[MAJOR_NR] = NULL;
-		unregister_blkdev(MAJOR_NR, "mmcehd");
+		unregister_blkdev(MAJOR_NR, "vhdd");
 		goto fail_close;
 	}
-	register_disk(&mmcehd_gendisk, MKDEV(MAJOR_NR, 0), MMCEHD_MINORS,
-		      &mmcehd_fops, mmcehd_capacity);
-	register_reboot_notifier(&mmcehd_notifier);
-	create_proc_read_entry("mmcehd", 0, NULL, mmcehd_proc, NULL);
-	mmcehd_registered = 1;
-	mmcehd_log(KERN_INFO "mmcehd: %s is /dev/hda; the internal HDD, if any, "
-	       "is /dev/hdc\n", mmcehd_path);
+	register_disk(&vhdd_gendisk, MKDEV(MAJOR_NR, 0), VHDD_MINORS,
+		      &vhdd_fops, vhdd_capacity);
+	register_reboot_notifier(&vhdd_notifier);
+	create_proc_read_entry("vhdd", 0, NULL, vhdd_proc, NULL);
+	/* the old name, read by bn and OTA scripts of 001-002-003 */
+	create_proc_read_entry("mmcehd", 0, NULL, vhdd_proc, NULL);
+	vhdd_registered = 1;
+	vhdd_log(KERN_INFO "vhdd: %s is /dev/hda; the internal HDD, if any, "
+	       "is /dev/hdc\n", vhdd_path);
 	return 0;
 
 fail_close:
 	fx_lock();
-	fx_close(mmcehd_fd);
+	fx_close(vhdd_fd);
 	fx_unlock();
-	mmcehd_fd = -1;
-	mmcehd_pos = -1;
+	vhdd_fd = -1;
+	vhdd_pos = -1;
 fail:
-	kfree(mmcehd_stage);
-	mmcehd_stage = NULL;
+	kfree(vhdd_stage);
+	vhdd_stage = NULL;
 	return rv;
 }
 

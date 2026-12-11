@@ -429,7 +429,7 @@ static int mmcefs_parse_options(char *options, struct mmcefs_sb_info *sbi,
 		} else if (!strcmp(options, "usb")) {
 			/* "usb" or "usb=N": USB drive N (usbN:) through the
 			   IOP (usbmass_bd + bdmfs_fatfs, whose device is
-			   "massN:"), loaded by mmcehd for a disk image on USB
+			   "massN:"), loaded by vhdd for a disk image on USB
 			   (root=/dev/usb), when Linux has no USB of its own */
 			val = 0;
 			if (value && *value) {
