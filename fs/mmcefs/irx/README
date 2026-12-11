@@ -19,10 +19,10 @@ running.  Install them on the PS2 root filesystem:
   usb_unclaim.irx     release IOP_IRQ_USB before loading usbd_mini   57744836bd76c4afc929c049695185cc4628a3cce0449cf019e82a60a8cead1c
   usbd_mini.irx       ps2sdk                                         1553fa7e9b207bd8cf75c63a2eaec183bf37f2f1234a5dd58605c7f6f90c7d22
   usbmass_bd_mini.irx ps2sdk                                         bd30565d66e381aa61dc3a27282ccf036083b49dd8a167849dbba3c7ba1ad5d
+  mx4sio_bd_mini.irx  ps2sdk f59ffda + ps2sdk#991 (see below)        6199104c693858f829473a40bf05956392c3e23b213136333a61875f56e2500a
 
 iomanX.irx, fileXio.irx, bdm.irx, bdmfs_fatfs.irx, usbd_mini.irx, usbmass_bd_mini.irx and
-mx4sio_bd_mini.irx
-are part of ps2sdk (https://github.com/ps2dev/ps2sdk), licensed under the Academic Free
+mx4sio_bd_mini.irx are part of ps2sdk (https://github.com/ps2dev/ps2sdk), licensed under the Academic Free
 License 2.0 (LICENSE.ps2sdk). bdmfs_fatfs.irx is rebuilt with iomanX imports (matching
 iomanX.irx without hook_ioman), FF_USE_FASTSEEK=1, and O(1) seek for contiguous exFAT files.
 mmceman.irx is by the MMCE authors (https://github.com/ps2-mmce/mmceman),
@@ -39,7 +39,8 @@ calls deinit() on every device, including the ones taken over from the
 original IOMAN.  The IOP then never finished rebooting, so native programs
 started through akmem (BootNative, the __mbr osdboot) hung.
 
-mx4sio_bd_mini.irx: built by server/tools/mx4sio of ReNavi from ps2sdk
-iop/sio/mx4sio_bd with mx4sio-lock-channel.patch: on sio2man v2.x (the Sony
-SIO2MAN 2.3 of the Linux IOP image) the hook takes the SIO2 lock through
-export 50 instead of pad_transfer_init (export 23), which raced with PADMAN.
+mx4sio_bd_mini.irx: built by server/tools/mx4sio of ReNavi from ps2sdk master
+(f59ffda) with ps2dev/ps2sdk#991: the hook also accepts sio2man 2.3 (the Sony
+SIO2MAN of the Linux IOP image, otherwise not hooked at all) and takes the
+SIO2 lock there through export 50 instead of pad_transfer_init (export 23),
+which races with PADMAN.
