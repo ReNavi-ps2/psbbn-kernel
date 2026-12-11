@@ -38,3 +38,8 @@ unhook_ioman().  loadcore calls it when the IOP reboots, and unhook_ioman()
 calls deinit() on every device, including the ones taken over from the
 original IOMAN.  The IOP then never finished rebooting, so native programs
 started through akmem (BootNative, the __mbr osdboot) hung.
+
+mx4sio_bd_mini.irx: built by server/tools/mx4sio of ReNavi from ps2sdk
+iop/sio/mx4sio_bd with mx4sio-lock-channel.patch: on sio2man v2.x (the Sony
+SIO2MAN 2.3 of the Linux IOP image) the hook takes the SIO2 lock through
+export 50 instead of pad_transfer_init (export 23), which raced with PADMAN.
