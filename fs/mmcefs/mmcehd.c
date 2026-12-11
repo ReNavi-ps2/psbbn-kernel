@@ -248,13 +248,33 @@ static int __init mmcehd_open(const char *path)
 	return fd;
 }
 
+/*
+ * Seek with a few retries; called with fx_lock() held.  The card answers an
+ * MMCE lseek64 within mmceman's 1 s timeout or the call returns -1: a long
+ * seek in a big image can miss it once (MemCard PRO2, 2026-12-11).
+ */
+static loff_t mmcehd_seek(int fd, loff_t pos, int whence)
+{
+	loff_t r = -1;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		r = fx_lseek64(fd, pos, whence);
+		if (r >= 0 && (whence != MMCEHD_SEEK_SET || r == pos))
+			return r;
+	}
+	mmcehd_log(KERN_ERR "mmcehd: lseek64(%Ld, %d) failed: %Ld\n",
+		   (long long)pos, whence, (long long)r);
+	return -1;
+}
+
 /* Read @count sectors at @lba into @buf; called with fx_lock() held */
 static int mmcehd_read_locked(unsigned long lba, void *buf, int count)
 {
 	loff_t pos = (loff_t)lba << 9;
 	int done = 0, n, want = count << 9;
 
-	if (fx_lseek64(mmcehd_fd, pos, MMCEHD_SEEK_SET) != pos) {
+	if (mmcehd_seek(mmcehd_fd, pos, MMCEHD_SEEK_SET) != pos) {
 		mmcehd_pos = -1;
 		return -EIO;
 	}
@@ -391,7 +411,17 @@ static int __init mmcehd_find_image(void)
 	mmcehd_fd = fd;
 
 	fx_lock();
-	size = fx_lseek64(fd, 0, MMCEHD_SEEK_END);
+	size = mmcehd_seek(fd, 0, MMCEHD_SEEK_END);
+	if (size < 0) {
+		/* the size from the directory entry instead */
+		struct fx_stat st;
+
+		if (fx_getstat(mmcehd_path, &st) == 0) {
+			size = ((loff_t)st.hisize << 32) | st.size;
+			mmcehd_log(KERN_INFO "mmcehd: size from getstat: "
+				   "%Ld\n", (long long)size);
+		}
+	}
 	mmcehd_pos = -1;
 	fx_unlock();
 	if (size < 0 || size < 4 * 1024 * 1024) {
@@ -468,7 +498,7 @@ static int mmcehd_transfer_once(struct request *req)
 		goto out;
 	}
 	if (pos != mmcehd_pos) {
-		if (fx_lseek64(mmcehd_fd, pos, MMCEHD_SEEK_SET) != pos) {
+		if (mmcehd_seek(mmcehd_fd, pos, MMCEHD_SEEK_SET) != pos) {
 			mmcehd_pos = -1;
 			rv = -EIO;
 			goto out;
