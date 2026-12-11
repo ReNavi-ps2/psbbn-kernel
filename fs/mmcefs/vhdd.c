@@ -237,10 +237,23 @@ static int __init vhdd_prepare_fileio(void)
 		rv = fx_bind();
 		fx_unlock();
 	}
-	if (rv)
+	if (rv) {
 		vhdd_log(KERN_ERR "vhdd: fileXio RPC service not available "
 		       "(%d)\n", rv);
-	return rv;
+		return rv;
+	}
+	/*
+	 * One MMCE/USB command per request instead of two: every command
+	 * costs the card a fixed delay (MemCard PRO2: a lot of it).
+	 */
+	fx_lock();
+	rv = fx_set_rwbuf(FX_IOBUF);
+	if (rv < 0)
+		fx_set_rwbuf(16 * 1024);
+	fx_unlock();
+	if (rv < 0)
+		printk(KERN_INFO "vhdd: fileXio buffer stays 16 KiB (%d)\n", rv);
+	return 0;
 }
 
 static int __init vhdd_open(const char *path)
@@ -329,6 +342,28 @@ static int vhdd_read_locked(unsigned long lba, void *buf, int count)
 	}
 	vhdd_pos = pos + done;
 	return 0;
+}
+
+/* Sequential read speed of the image, for hardware reports */
+static void __init vhdd_bench(void)
+{
+	unsigned long t;
+	int i, r, n = 0;
+
+	fx_lock();
+	t = jiffies;
+	if (vhdd_seek(vhdd_fd, 0, VHDD_SEEK_SET) == 0)
+		for (i = 0; i < 8; i++) {
+			r = fx_read(vhdd_fd, vhdd_stage, FX_IOBUF);
+			if (r <= 0)
+				break;
+			n += r;
+		}
+	t = jiffies - t;
+	vhdd_pos = -1;
+	fx_unlock();
+	printk(KERN_INFO "vhdd: read %d KiB in %lu ms%s\n", n >> 10,
+	       t * 1000 / HZ, vhdd_seek32 ? ", 32-bit lseek" : "");
 }
 
 /*
@@ -497,6 +532,7 @@ static int __init vhdd_find_image(void)
 	vhdd_log(KERN_INFO "vhdd: %s: %lu sectors (%lu MiB), %d APA "
 	       "headers\n", vhdd_path, vhdd_capacity,
 	       vhdd_capacity >> 11, parts);
+	vhdd_bench();
 	return 0;
 bad:
 	vhdd_usb_active = 0;

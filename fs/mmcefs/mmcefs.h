@@ -125,6 +125,7 @@ extern int fx_read(int fd, void *buf, int size);
 extern int fx_write(int fd, const void *buf, int size);
 extern loff_t fx_lseek64(int fd, loff_t offset, int whence);
 extern u32 fx_lseek(int fd, int offset, int whence);
+extern int fx_set_rwbuf(int size);
 extern int fx_getstat(const char *path, struct fx_stat *st);
 extern int fx_dopen(const char *path);
 extern int fx_dread(int fd, struct fx_dirent *de);

@@ -32,7 +32,8 @@ enum {
 	FILEXIO_RMDIR = 15, FILEXIO_GETSTAT,
 	FILEXIO_RENAME = 21,
 	FILEXIO_DEVCTL = 24,
-	FILEXIO_LSEEK64 = 28, FILEXIO_MKDIR, FILEXIO_REMOVE
+	FILEXIO_LSEEK64 = 28, FILEXIO_MKDIR, FILEXIO_REMOVE,
+	FILEXIO_SETRWBUFFSIZE = 32
 };
 
 /* rests_pkt: unaligned head and tail of a read, sent back by the IOP */
@@ -366,6 +367,20 @@ u32 fx_lseek(int fd, int offset, int whence)
 	p->whence = whence;
 	if (fx_call(FILEXIO_LSEEK, sizeof(*p), 4))
 		return 0xffffffff;
+	return fx_rbuf[0];
+}
+
+/*
+ * Size of fileXio's IOP read/write buffer (16 KiB by default): a read or
+ * write goes to the device in pieces of this size, one device command each.
+ */
+int fx_set_rwbuf(int size)
+{
+	int *p = (int *)fx_sbuf;
+
+	*p = size;
+	if (fx_call(FILEXIO_SETRWBUFFSIZE, sizeof(*p), 4))
+		return -EIO;
 	return fx_rbuf[0];
 }
 
