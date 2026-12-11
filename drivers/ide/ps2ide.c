@@ -290,7 +290,7 @@ void ps2ide_boot_step(const char *what)
 	CON_SYNC();
 }
 
-static int ps2ide_force_dma;
+int ps2ide_force_dma;	/* "ps2idedma": DMA also where PIO is the default */
 
 static int __init ps2ide_dma_setup(char *str)
 {

@@ -94,6 +94,7 @@ static unsigned char dma_buffer[ATA_BUFFER_SIZE] __attribute__((aligned(64)));
 #endif
 
 static void ps2_ide_dma_stepdown(ide_drive_t *drive);
+extern int ps2ide_force_dma;
 
 /*
  * dma_intr() is the handler for disk read/write DMA interrupts
@@ -281,18 +282,6 @@ static void ps2_ide_set_udma(ide_drive_t *drive)
 		return;
 	max_mode = (priv && priv->is_gamestar) ? 2 : 6;
 	min_mode = (priv && priv->is_gamestar) ? 0 : 4;
-	if (ps2_ide_is_sata(drive) && max_mode > 2) {
-		/*
-		 * A SATA drive on a SATA-IDE bridge (SATA mods of the Sony
-		 * adapter, M.2 converters): at UDMA5..4 the bridges time out
-		 * ("timeout waiting for DMA", status 0x80) and every reset
-		 * costs seconds; UDMA2 works (2026-12-10, SCPH-35003).
-		 */
-		max_mode = 2;
-		min_mode = 0;
-		printk("%s: SATA drive behind a bridge, UDMA2 at most\n",
-		       drive->name);
-	}
 	for (mode = max_mode; mode >= min_mode; mode--) {
 		if (!(id->dma_ultra & (1 << mode)))
 			continue;
@@ -412,6 +401,21 @@ static int ps2_ide_dmaproc (ide_dma_action_t func, ide_drive_t *drive)
 		/* only ide-disk DMA works... */
 		drive->using_dma = hwif->autodma && drive->media == ide_disk;
 
+		if (drive->using_dma && ps2_ide_is_sata(drive) &&
+		    !ps2ide_force_dma) {
+			/*
+			 * A SATA drive on a SATA-IDE bridge (SATA mods of the
+			 * Sony adapter, M.2 converters): DMA timeouts at UDMA5..4
+			 * (SCPH-35003, 2026-12-10), at UDMA2 and UDMA0 too
+			 * (SCPH-70004 + SSD, 2026-12-12), and PIO after a DMA
+			 * timeout was aborted as well.  PIO from the start, as on
+			 * GameStar; reads go through DMARELAY anyway, which is
+			 * slower than PIO.  "ps2idedma" keeps DMA.
+			 */
+			drive->using_dma = 0;
+			printk("%s: SATA drive behind a bridge, PIO "
+			       "(\"ps2idedma\" for DMA)\n", drive->name);
+		}
 		if (drive->using_dma)
 			ps2_ide_set_udma(drive);
 		ps2_ide_add_settings(drive);
