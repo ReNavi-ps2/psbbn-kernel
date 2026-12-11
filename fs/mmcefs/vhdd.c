@@ -2,17 +2,18 @@
  *  linux/fs/mmcefs/vhdd.c
  *
  *  Virtual HDD: a disk image file as the PS2 hard disk, on the SD card of
- *  an MMCE (SD2PSX, MemCard PRO2) or on a USB drive (any IOP file device
- *  reached through fileXio; UDPFS can follow).  Block major 3, so the image
+ *  an MMCE (SD2PSX, MemCard PRO2), of an MX4SIO or on a USB drive (any IOP
+ *  file device reached through fileXio; UDPFS can follow).  Block major 3, so the image
  *  becomes /dev/hda and its APA partitions /dev/hdaN, exactly as on the
  *  internal HDD.  Everything above the block layer (APA parsing, ps2fs,
  *  ext2/ext3, swap, pfsd, bn) is unchanged.  Named mmcehd until 2026-12-11;
  *  /proc/mmcehd stays as an alias of /proc/vhdd.
  *
- *  Only with root=/dev/mmce, root=/dev/usb or the boot parameter "mmce"
- *  ("mmce=<IOP path>"); without them the kernel uses the internal HDD as
- *  before.  The image is a plain file (default mmce0:/PSBBN/psbbn.img, then
- *  mmce1:; usb0: for root=/dev/usb) reached through fileXio (fxio.c), the
+ *  Only with root=/dev/mmce, root=/dev/usb, root=/dev/mx4sio or the boot
+ *  parameter "mmce" ("mmce=<IOP path>"); without them the kernel uses the
+ *  internal HDD as before.  The image is a plain file (default
+ *  mmce0:/PSBBN/psbbn.img, then mmce1:; usb0: for root=/dev/usb, mx4sio:
+ *  for root=/dev/mx4sio) reached through fileXio (fxio.c), the
  *  same path as mmcefs, so /mnt/mmce keeps working next to it.  The IOP
  *  modules are built into the kernel, since /lib/modules lies inside the
  *  image.
@@ -73,8 +74,11 @@ static int vhdd_wanted;
 int vhdd_registered;			/* ps2ide.c: HDD goes to ide1 */
 int vhdd_usb_active;			/* usb-ohci-ps2.c: USB owned by IOP */
 static int vhdd_usb_wanted;
+int vhdd_mx4sio_active;			/* super.c: no mmceman.irx */
+static int vhdd_mx4sio_wanted;
 static char vhdd_param[128];
-static char vhdd_path[128];
+static char vhdd_path[128];		/* the IOP path: massN: for USB/MX4SIO */
+static char vhdd_name[128];		/* ReNavi's name: usbN:, mx4sio: */
 
 static int vhdd_fd = -1;
 static loff_t vhdd_pos = -1;		/* current file offset on IOP, or -1 */
@@ -125,8 +129,9 @@ void vhdd_root_report(void)
 	char *b;
 
 	if (!vhdd_wanted) {
-		printk("vhdd: not asked for (root=/dev/mmce, root=/dev/usb "
-		       "or mmce[=path]), root is the internal HDD\n");
+		printk("vhdd: not asked for (root=/dev/mmce, root=/dev/usb, "
+		       "root=/dev/mx4sio or mmce[=path]), root is the internal "
+		       "HDD\n");
 		return;
 	}
 	for (i = n > VHDD_LOG_LINES ? n - VHDD_LOG_LINES : 0; i < n; i++) {
@@ -183,6 +188,8 @@ static int __init vhdd_load_mmceman(void)
 {
 	if (mmceman_loaded)
 		return 0;
+	if (vhdd_mx4sio_wanted)
+		return -EBUSY;	/* the MX4SIO has the memory card port */
 	mmceman_loaded = 1;
 	return vhdd_load_irx("mmceman.irx", irx_mmceman,
 			       sizeof(irx_mmceman));
@@ -220,6 +227,43 @@ static int __init vhdd_load_usb(void)
 	       rv);
 	return vhdd_load_irx("usbmass_bd_mini.irx", irx_usbmass_bd_mini,
 			       sizeof(irx_usbmass_bd_mini));
+}
+
+/*
+ * The MX4SIO: an SD card adapter in memory card slot 2, an SPI block device
+ * for bdm.  mx4sio_bd hooks sio2man (the Sony SIO2MAN v2.x of the Linux
+ * IOP image) and keeps its port 3 for itself; mmceman drives the same port
+ * its own way, so it is never loaded then.  USB stays with Linux, so the
+ * card is the only BDM device: "mass0:".
+ */
+static int __init vhdd_load_mx4sio(void)
+{
+	int rv;
+
+	rv = vhdd_load_irx("bdm.irx", irx_bdm, sizeof(irx_bdm));
+	if (rv < 0)
+		return rv;
+	rv = vhdd_load_irx("bdmfs_fatfs.irx", irx_bdmfs_fatfs,
+			     sizeof(irx_bdmfs_fatfs));
+	if (rv < 0)
+		return rv;
+	rv = vhdd_load_irx("mx4sio_bd_mini.irx", irx_mx4sio_bd_mini,
+			     sizeof(irx_mx4sio_bd_mini));
+	if (rv == 0)
+		vhdd_mx4sio_active = 1;
+	return rv;
+}
+
+/* "mx4sio:/x", "mx4sio0:/x", "mass0:/x" or "/x" -> "mass0:/x" */
+static void __init vhdd_mx4sio_path(char *out, int size, const char *param)
+{
+	const char *colon = strchr(param, ':');
+
+	if (!param[0])
+		param = "/PSBBN/psbbn.img";
+	else if (colon)
+		param = colon + 1;
+	snprintf(out, size, "mass0:%s%s", param[0] == '/' ? "" : "/", param);
 }
 
 static int __init vhdd_prepare_fileio(void)
@@ -433,7 +477,28 @@ static int __init vhdd_find_image(void)
 		one[1] = NULL;
 		paths = one;
 	}
-	if (vhdd_usb_wanted ||
+	if (vhdd_mx4sio_wanted ||
+	    (vhdd_param[0] && strncmp(vhdd_param, "mx4sio", 6) == 0)) {
+		vhdd_mx4sio_wanted = 1;
+		vhdd_mx4sio_path(norm, sizeof(norm), vhdd_param);
+		if (vhdd_load_mx4sio() == 0) {
+			/* the card is detected by a thread of mx4sio_bd */
+			for (tries = 0; tries < 8; tries++) {
+				fd = vhdd_open(norm);
+				if (fd >= 0) {
+					strcpy(vhdd_path, norm);
+					snprintf(vhdd_name, sizeof(vhdd_name),
+						 "mx4sio:%s", norm + 6);
+					break;
+				}
+				current->state = TASK_INTERRUPTIBLE;
+				schedule_timeout(HZ);
+			}
+			if (fd < 0)
+				vhdd_log(KERN_INFO "vhdd: %s (MX4SIO): cannot "
+					 "open (%d)\n", norm, fd);
+		}
+	} else if (vhdd_usb_wanted ||
 	    (vhdd_param[0] &&
 	     (strncmp(vhdd_param, "mass", 4) == 0 ||
 	      strncmp(vhdd_param, "usb", 3) == 0))) {
@@ -487,6 +552,8 @@ static int __init vhdd_find_image(void)
 	if (fd < 0)
 		return fd;
 	vhdd_fd = fd;
+	if (!vhdd_name[0])
+		strcpy(vhdd_name, vhdd_path);
 
 	fx_lock();
 	size = vhdd_seek(fd, 0, VHDD_SEEK_END);
@@ -856,7 +923,7 @@ static int vhdd_proc(char *page, char **start, off_t off, int count,
 		"image\t%s\nsectors\t%lu\nreads\t%lu\nread_sectors\t%lu\n"
 		"writes\t%lu\nwrite_sectors\t%lu\nseeks\t%lu\nerrors\t%lu\n"
 		"retries\t%lu\nbusy_ms\t%lu\nopen\t%s\n",
-		vhdd_path, vhdd_capacity, st_reads, st_rsect, st_writes,
+		vhdd_name, vhdd_capacity, st_reads, st_rsect, st_writes,
 		st_wsect, st_seeks, st_errors, st_retries, st_busy * 1000 / HZ,
 		vhdd_fd >= 0 ? "yes" : "no (closed for reboot)");
 	if (off >= len) {
@@ -920,6 +987,16 @@ static int __init vhdd_root_wanted(void)
 		p++;
 	}
 	p = saved_command_line;
+	while ((p = strstr(p, "root=/dev/mx4sio")) != NULL) {
+		if (p == saved_command_line || p[-1] == ' ') {
+			vhdd_mx4sio_wanted = 1;
+			ROOT_DEV = MKDEV(MAJOR_NR, 1);
+			strcpy(root_device_name, "hda1");
+			return 1;
+		}
+		p++;
+	}
+	p = saved_command_line;
 	while ((p = strstr(p, "root=/dev/usb")) != NULL) {
 		if (p == saved_command_line || p[-1] == ' ') {
 			vhdd_usb_wanted = 1;
@@ -946,8 +1023,11 @@ int __init vhdd_init(void)
 			mmcecon_init(0, vhdd_load_mmceman);
 		return 0;
 	}
+	if (!vhdd_mx4sio_wanted && strncmp(vhdd_param, "mx4sio", 6) == 0)
+		vhdd_mx4sio_wanted = 1;
 	vhdd_log(KERN_INFO "vhdd: looking for the disk image on %s\n",
-	       vhdd_usb_wanted ? "USB" : "the MMCE");
+	       vhdd_usb_wanted ? "USB" : vhdd_mx4sio_wanted ? "the MX4SIO" :
+	       "the MMCE");
 	rv = fx_init();		/* normally done by init_mmcefs() */
 	if (rv)
 		return rv;
@@ -955,7 +1035,7 @@ int __init vhdd_init(void)
 	if (!vhdd_stage)
 		return -ENOMEM;
 	rv = vhdd_prepare_fileio();
-	if (!rv && !vhdd_usb_wanted)
+	if (!rv && !vhdd_usb_wanted && !vhdd_mx4sio_wanted)
 		mmcecon_init(1, vhdd_load_mmceman);
 	if (rv || (rv = vhdd_find_image())) {
 		vhdd_log(KERN_ERR "vhdd: no usable disk image, using the "
@@ -1014,9 +1094,12 @@ int __init vhdd_init(void)
 	create_proc_read_entry("vhdd", 0, NULL, vhdd_proc, NULL);
 	/* the old name, read by bn and OTA scripts of 001-002-003 */
 	create_proc_read_entry("mmcehd", 0, NULL, vhdd_proc, NULL);
+	/* game.bnx and the scripts: the MX4SIO, not an MMCE, has slot 2 */
+	if (vhdd_mx4sio_active)
+		create_proc_read_entry("mx4sio", 0, NULL, vhdd_proc, NULL);
 	vhdd_registered = 1;
 	vhdd_log(KERN_INFO "vhdd: %s is /dev/hda; the internal HDD, if any, "
-	       "is /dev/hdc\n", vhdd_path);
+	       "is /dev/hdc\n", vhdd_name);
 	return 0;
 
 fail_close:

@@ -13,7 +13,8 @@ include $(TOPDIR)/Rules.make
 # .incbin)
 IRX_BLOBS := irx/iomanX.irx irx/fileXio.irx irx/mmceman.irx \
 	irx/bdm.irx irx/bdmfs_fatfs.irx irx/usb_unclaim.irx \
-	irx/usbd_mini.irx irx/usbmass_bd_mini.irx
+	irx/usbd_mini.irx irx/usbmass_bd_mini.irx \
+	irx/mx4sio_bd_mini.irx
 
 vhdd.o: irx_blobs.h
 

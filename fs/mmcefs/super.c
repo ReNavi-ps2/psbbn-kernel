@@ -388,7 +388,15 @@ static int mmcefs_prepare_iop(struct mmcefs_sb_info *sbi, int load)
 			fx_dclose(rv);
 		fx_unlock();
 	}
-	if (rv == -ENODEV && load && !usb) {
+	if (rv == -ENODEV && load && !usb && !sbi->mx4sio &&
+	    vhdd_mx4sio_active) {
+		/* the same SIO2 port as the MX4SIO the system runs from */
+		printk(KERN_ERR "mmcefs: not loading mmceman.irx: the system "
+		       "runs from an MX4SIO (mount with -o mx4sio)\n");
+		rv = -EBUSY;
+		goto out;
+	}
+	if (rv == -ENODEV && load && !usb && !sbi->mx4sio) {
 		mmcefs_load_irx("mmceman.irx");
 		fx_lock();
 		rv = fx_dopen(dev);
@@ -396,7 +404,11 @@ static int mmcefs_prepare_iop(struct mmcefs_sb_info *sbi, int load)
 			fx_dclose(rv);
 		fx_unlock();
 	}
-	if (rv == -ENODEV && usb)
+	if (rv == -ENODEV && sbi->mx4sio)
+		printk(KERN_ERR "mmcefs: no MX4SIO: its IOP driver is loaded "
+		       "only when booting from an MX4SIO disk image "
+		       "(root=/dev/mx4sio)\n");
+	else if (rv == -ENODEV && usb)
 		printk(KERN_ERR "mmcefs: no %s device: the USB drivers of the "
 		       "IOP are loaded only when booting from a USB disk image "
 		       "(root=/dev/usb)\n",
@@ -438,6 +450,13 @@ static int mmcefs_parse_options(char *options, struct mmcefs_sb_info *sbi,
 					goto bad;
 			}
 			sprintf(sbi->dev, "usb%lu:", val);
+		} else if (!strcmp(options, "mx4sio")) {
+			/* the SD card of the MX4SIO through the IOP
+			   (mx4sio_bd + bdmfs_fatfs), loaded by vhdd for a
+			   disk image on it (root=/dev/mx4sio); USB is not
+			   on the IOP then, so the card is "mass0:" */
+			strcpy(sbi->dev, "mass0:");
+			sbi->mx4sio = 1;
 		} else if (!strcmp(options, "slot") || !strcmp(options, "uid") ||
 			   !strcmp(options, "gid") || !strcmp(options, "umask") ||
 			   !strcmp(options, "fmask") ||

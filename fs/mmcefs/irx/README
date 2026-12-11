@@ -20,7 +20,8 @@ running.  Install them on the PS2 root filesystem:
   usbd_mini.irx       ps2sdk                                         1553fa7e9b207bd8cf75c63a2eaec183bf37f2f1234a5dd58605c7f6f90c7d22
   usbmass_bd_mini.irx ps2sdk                                         bd30565d66e381aa61dc3a27282ccf036083b49dd8a167849dbba3c7ba1ad5d
 
-iomanX.irx, fileXio.irx, bdm.irx, bdmfs_fatfs.irx, usbd_mini.irx, and usbmass_bd_mini.irx
+iomanX.irx, fileXio.irx, bdm.irx, bdmfs_fatfs.irx, usbd_mini.irx, usbmass_bd_mini.irx and
+mx4sio_bd_mini.irx
 are part of ps2sdk (https://github.com/ps2dev/ps2sdk), licensed under the Academic Free
 License 2.0 (LICENSE.ps2sdk). bdmfs_fatfs.irx is rebuilt with iomanX imports (matching
 iomanX.irx without hook_ioman), FF_USE_FASTSEEK=1, and O(1) seek for contiguous exFAT files.

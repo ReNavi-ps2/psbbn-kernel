@@ -80,6 +80,7 @@ struct fx_free_space {
 struct mmcefs_sb_info {
 	int		slot;		/* 0 or 1: device "mmce0:" / "mmce1:" */
 	char		dev[8];		/* IOP device: "mmceN:", or "massN:" */
+	int		mx4sio;		/* "mass0:" is the MX4SIO (-o mx4sio) */
 	uid_t		uid;
 	gid_t		gid;
 	unsigned short	fmask;
@@ -161,6 +162,17 @@ extern struct dentry_operations mmcefs_dentry_ops;
 
 /* mmcecon.c: console on the MMCE's USB port, started by vhdd_init() */
 extern int mmcecon_wanted(int root_on_mmce);
+
+/*
+ * vhdd.c: the disk image is on an MX4SIO (SD card adapter in memory card
+ * slot 2, mx4sio_bd on the IOP).  mx4sio_bd and mmceman both drive SIO2
+ * port 3 their own way, so mmceman.irx must not be loaded then.
+ */
+#ifdef MODULE
+#define vhdd_mx4sio_active 0	/* vhdd is built in only */
+#else
+extern int vhdd_mx4sio_active;
+#endif
 extern int mmcecon_init(int root_on_mmce, int (*load_mmceman)(void));
 extern void mmcecon_sync(void);
 
