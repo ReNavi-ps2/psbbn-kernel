@@ -289,7 +289,10 @@ static int fx_fd_call(int fno, int fd)
 
 	p->fd = fd;
 	rv = fx_call(fno, sizeof(*p), 4);
-	return rv ? rv : fx_errno((int)fx_rbuf[0]);
+	if (rv)
+		return rv;
+	rv = fx_errno((int)fx_rbuf[0]);
+	return rv < 0 ? rv : 0;
 }
 
 int fx_close(int fd)
@@ -466,17 +469,24 @@ int fx_mkdir(const char *path, int mode)
 	strcpy(p->path, path);
 	p->mode = mode;
 	rv = fx_call(FILEXIO_MKDIR, sizeof(*p), 4);
-	return rv ? rv : fx_errno((int)fx_rbuf[0]);
+	if (rv)
+		return rv;
+	rv = fx_errno((int)fx_rbuf[0]);
+	return rv < 0 ? rv : 0;
 }
 
 int fx_rmdir(const char *path)
 {
-	return fx_path_call(FILEXIO_RMDIR, path);
+	int rv = fx_path_call(FILEXIO_RMDIR, path);
+
+	return rv < 0 ? rv : 0;
 }
 
 int fx_remove(const char *path)
 {
-	return fx_path_call(FILEXIO_REMOVE, path);
+	int rv = fx_path_call(FILEXIO_REMOVE, path);
+
+	return rv < 0 ? rv : 0;
 }
 
 int fx_rename(const char *from, const char *to)
@@ -489,7 +499,10 @@ int fx_rename(const char *from, const char *to)
 	strcpy(p->from, from);
 	strcpy(p->to, to);
 	rv = fx_call(FILEXIO_RENAME, sizeof(*p), 4);
-	return rv ? rv : fx_errno((int)fx_rbuf[0]);
+	if (rv)
+		return rv;
+	rv = fx_errno((int)fx_rbuf[0]);
+	return rv < 0 ? rv : 0;
 }
 
 /* devctl on the IOP; up to buflen (<= 2048) bytes of output land in buf */

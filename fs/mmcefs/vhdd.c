@@ -1035,8 +1035,12 @@ int __init vhdd_init(void)
 	if (!vhdd_stage)
 		return -ENOMEM;
 	rv = vhdd_prepare_fileio();
-	if (!rv && !vhdd_usb_wanted && !vhdd_mx4sio_wanted)
-		mmcecon_init(1, vhdd_load_mmceman);
+	if (!rv) {
+		if (!vhdd_usb_wanted && !vhdd_mx4sio_wanted)
+			mmcecon_init(1, vhdd_load_mmceman);
+		else if (mmcecon_wanted(0))
+			mmcecon_init(0, vhdd_load_mmceman);
+	}
 	if (rv || (rv = vhdd_find_image())) {
 		vhdd_log(KERN_ERR "vhdd: no usable disk image, using the "
 		       "internal HDD\n");
@@ -1058,7 +1062,7 @@ int __init vhdd_init(void)
 	blksize_size[MAJOR_NR] = vhdd_blksizes;
 	hardsect_size[MAJOR_NR] = vhdd_hardsect;
 	max_sectors[MAJOR_NR] = vhdd_maxsect;
-	read_ahead[MAJOR_NR] = 64;
+	read_ahead[MAJOR_NR] = 128;
 	q = BLK_DEFAULT_QUEUE(MAJOR_NR);
 	blk_init_queue(q, vhdd_request);
 	blk_queue_headactive(q, 0);

@@ -12,14 +12,14 @@ running.  Install them on the PS2 root filesystem:
   file          source                                         sha256
   iomanX.irx    ps2sdk v2.0.0 + PSBBN compat, no-op shutdown   b38759959baf67f15a2651d80f562c89e14fea688034006ef536b9e3e218009d
   fileXio.irx   ps2sdk, ps2dev release v2.0.0 (2026-05-17)     d158651ca5fcf623e12913a27d0ab1b7f94b03c9e700e7bcc223cf898a7e6711
-  mmceman.irx         AKuHAK/mmceman renavi (OLD_MODLOAD=1)          8431deb5adee28470a48b06d2ab971e904a2e83e88b8a98fb4d2f99159923f8d
+  mmceman.irx         AKuHAK/mmceman renavi (OLD_MODLOAD=1)          4e359d861eef8a10511ddf68d1e182429ac34a6c3bc21f418e657a604ecc19bc
   poweroff.irx        ps2sdk v2.0.0                                  2de34ce2aa4f2f65d74594c27282ccf036083b49dd8a167849dbba3c7ba1ad5d
   bdm.irx             ps2sdk                                         8dcd6ed914f1dea04bd5b42bfaa07c44d9b2695f04ae48af5e28680b4b8fd903
   bdmfs_fatfs.irx     ps2sdk + O(1) exFAT seek, FASTSEEK, iomanX     92afd218bf9807f19f775b39680930e9d6837721e55dd3c8433d1a283c2b672a
   usb_unclaim.irx     release IOP_IRQ_USB before loading usbd_mini   57744836bd76c4afc929c049695185cc4628a3cce0449cf019e82a60a8cead1c
   usbd_mini.irx       ps2sdk                                         1553fa7e9b207bd8cf75c63a2eaec183bf37f2f1234a5dd58605c7f6f90c7d22
   usbmass_bd_mini.irx ps2sdk                                         bd30565d66e381aa61dc3a27282ccf036083b49dd8a167849dbba3c7ba1ad5d
-  mx4sio_bd_mini.irx  ps2sdk f59ffda + ps2sdk#991 (see below)        6199104c693858f829473a40bf05956392c3e23b213136333a61875f56e2500a
+  mx4sio_bd_mini.irx  ps2sdk f59ffda + ps2sdk#991 (see below)        92dfd46f96ec6be84656c035d647f0e5a1828bf39614a285c1b7f38a973cd259
 
 iomanX.irx, fileXio.irx, bdm.irx, bdmfs_fatfs.irx, usbd_mini.irx, usbmass_bd_mini.irx and
 mx4sio_bd_mini.irx are part of ps2sdk (https://github.com/ps2dev/ps2sdk), licensed under the Academic Free
