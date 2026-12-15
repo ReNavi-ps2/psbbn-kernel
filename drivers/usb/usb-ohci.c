@@ -671,7 +671,16 @@ static int sohci_submit_urb (urb_t * urb)
 		ep_link (ohci, ed);
 
 	/* fill the TDs and link it to the ed */
-	td_submit_urb (urb);
+	if (td_submit_urb (urb)) {
+		if (usb_pipeint (urb->pipe) || usb_pipeisoc (urb->pipe))
+			usb_release_bandwidth (urb->dev, urb,
+					       usb_pipeisoc (urb->pipe));
+		urb->hcpriv = NULL;
+		urb_free_priv (ohci, urb_priv);
+		spin_unlock_irqrestore (&usb_ed_lock, flags);
+		usb_dec_dev_use (urb->dev);
+		return -ENOMEM;
+	}
 
 #ifdef	DO_TIMEOUTS
 	/* maybe add to ordered list of timeouts */
@@ -1363,11 +1372,11 @@ td_fill (ohci_t * ohci, unsigned int info,
  
 /* prepare all TDs of a transfer */
 
-static void td_submit_urb (urb_t * urb)
+static int td_submit_urb (urb_t * urb)
 { 
 	urb_priv_t * urb_priv = urb->hcpriv;
 	ohci_t * ohci = (ohci_t *) urb->dev->bus->hcpriv;
-	dma_addr_t data;
+	dma_addr_t data, setup = 0;
 	int data_len = urb->transfer_buffer_length;
 	int maxps = usb_maxpacket (urb->dev, urb->pipe, usb_pipeout (urb->pipe));
 	int cnt = 0; 
@@ -1391,9 +1400,26 @@ static void td_submit_urb (urb_t * urb)
 				? PCI_DMA_TODEVICE
 				: PCI_DMA_FROMDEVICE
 			);
+		/* bounce buffer pool exhausted: no DMA to address 0 */
+		if (!data)
+			return -ENOMEM;
 	} else
 		data = 0;
-	
+
+	if (usb_pipetype (urb->pipe) == PIPE_CONTROL) {
+		setup = pci_map_single (ohci->ohci_dev, urb->setup_packet, 8,
+					PCI_DMA_TODEVICE);
+		if (!setup) {
+			if (data)
+				pci_unmap_single (ohci->ohci_dev, data,
+					urb->transfer_buffer_length,
+					usb_pipeout (urb->pipe)
+						? PCI_DMA_TODEVICE
+						: PCI_DMA_FROMDEVICE);
+			return -ENOMEM;
+		}
+	}
+
 	switch (usb_pipetype (urb->pipe)) {
 		case PIPE_BULK:
 			info = usb_pipeout (urb->pipe)? 
@@ -1431,11 +1457,7 @@ static void td_submit_urb (urb_t * urb)
 
 		case PIPE_CONTROL:
 			info = TD_CC | TD_DP_SETUP | TD_T_DATA0;
-			td_fill (ohci, info,
-				pci_map_single (ohci->ohci_dev,
-					urb->setup_packet, 8,
-					PCI_DMA_TODEVICE),
-				8, urb, cnt++); 
+			td_fill (ohci, info, setup, 8, urb, cnt++);
 			if (data_len > 0) {  
 				info = usb_pipeout (urb->pipe)? 
 					TD_CC | TD_R | TD_DP_OUT | TD_T_DATA1 : TD_CC | TD_R | TD_DP_IN | TD_T_DATA1;
@@ -1459,6 +1481,7 @@ static void td_submit_urb (urb_t * urb)
 	} 
 	if (urb_priv->length != cnt) 
 		dbg("TD LENGTH %d != CNT %d", urb_priv->length, cnt);
+	return 0;
 }
 
 /*-------------------------------------------------------------------------*

@@ -70,9 +70,34 @@ pci_free_consistent(struct pci_dev *dev, size_t size, void *vaddr,
  * made while the USB controller transfers data out sometimes land wrong: a
  * 16-byte line holds its own EE physical address (or 0xffffffff) followed
  * by its first 12 bytes.  Data written to USB storage was corrupted that
- * way.  There the copy is read back and redone until it matches.
+ * way.  The kernel memcpy() stores 64 and 128 bits at a time (sd/sq); there
+ * the copy is done with 32-bit stores, then read back and redone if it
+ * still differs.
  */
 extern int ps2_is_deckard(void);
+
+static void iop_copy_words(void *dst, const void *src, size_t size)
+{
+	volatile u32 *d = dst;			/* dst is ALIGNMENT-aligned */
+	const u8 *s = src;
+
+	if (((unsigned long)s & 3) == 0) {
+		const u32 *sw = (const u32 *)s;
+
+		for (; size >= 4; size -= 4)
+			*d++ = *sw++;
+		s = (const u8 *)sw;
+	} else {
+		for (; size >= 4; size -= 4, s += 4)
+			*d++ = s[0] | s[1] << 8 | s[2] << 16 | s[3] << 24;
+	}
+	if (size) {
+		volatile u8 *db = (volatile u8 *)d;
+
+		while (size--)
+			*db++ = *s++;
+	}
+}
 
 static void iop_copy(void *dst, const void *src, size_t size)
 {
@@ -82,14 +107,16 @@ static void iop_copy(void *dst, const void *src, size_t size)
 
 	if (verify < 0)
 		verify = ps2_is_deckard();
-	memcpy(dst, src, size);
-	if (!verify)
+	if (!verify) {
+		memcpy(dst, src, size);
 		return;
+	}
+	iop_copy_words(dst, src, size);
 	for (try = 0; try < 8 && memcmp(dst, src, size); try++) {
 		if (++bad <= 3 || (bad & 4095) == 0)
 			printk(KERN_INFO "ps2 pci: IOP copy redone (%lu times)\n",
 			       bad);
-		memcpy(dst, src, size);
+		iop_copy_words(dst, src, size);
 	}
 	if (try == 8)
 		printk(KERN_ERR "ps2 pci: IOP copy still wrong after %d tries\n",

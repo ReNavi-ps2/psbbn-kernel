@@ -435,7 +435,7 @@ static ed_t * ep_add_ed(struct usb_device * usb_dev, unsigned int pipe, int inte
 static void ep_rm_ed(struct usb_device * usb_dev, ed_t * ed);
 /* td */
 static void td_fill(ohci_t * ohci, unsigned int info, dma_addr_t data, int len, urb_t * urb, int index);
-static void td_submit_urb(urb_t * urb);
+static int td_submit_urb(urb_t * urb);
 /* root hub */
 static int rh_submit_urb(urb_t * urb);
 static int rh_unlink_urb(urb_t * urb);
