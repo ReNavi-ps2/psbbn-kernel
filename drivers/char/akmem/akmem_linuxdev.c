@@ -16,6 +16,7 @@
 #include <linux/init.h>
 #include <linux/slab.h>
 #include <linux/devfs_fs_kernel.h>
+#include <linux/proc_fs.h>
 #include <linux/major.h>
 #include <asm/uaccess.h>
 
@@ -193,6 +194,27 @@ struct file_operations akmem_fops = {
 };
 
 
+#ifdef CONFIG_PROC_FS
+static int
+akmem_read_proc(char *page, char **start, off_t off, int count, int *eof,
+		void *data)
+{
+	int len;
+
+	len = sprintf(page, "%d\n",
+		      (akmem_map != NULL && (commited || akmem_map->commited)) ? 1 : 0);
+	if (len <= off + count)
+		*eof = 1;
+	*start = page + off;
+	len -= off;
+	if (len > count)
+		len = count;
+	if (len < 0)
+		len = 0;
+	return len;
+}
+#endif
+
 #ifdef CONFIG_AKMEM_OWNMAJOR
 int __init akmem_init(void)
 {
@@ -209,3 +231,13 @@ int __init akmem_init(void)
 
 __initcall(akmem_init);
 #endif /* CONFIG_AKMEM_OWNMAJOR */
+
+#ifdef CONFIG_PROC_FS
+static int __init akmem_proc_init(void)
+{
+	create_proc_read_entry("akmem", 0444, NULL, akmem_read_proc, NULL);
+	return 0;
+}
+
+__initcall(akmem_proc_init);
+#endif
